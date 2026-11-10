@@ -140,12 +140,16 @@ class TestCreateOpensearchVectorClient:
                         assert result is mock_vector_client
                         assert call_count["n"] == 2
 
-    def test_closes_async_client_when_not_available_then_recreates(self):
-        # Index unavailable on the first attempt, available on the second. The first
-        # attempt's clients must both be closed before recreating, so the AsyncOpenSearch
-        # connection pool is not leaked while the index finishes provisioning.
+    def test_recreates_client_inside_a_running_event_loop(self):
+        # Notebooks run cells inside an event loop. The not-yet-available branch must
+        # still recreate the client there instead of raising a nested-async error.
+        import asyncio
+
         first_client = MagicMock()
         second_client = MagicMock()
+
+        async def notebook_cell():
+            return ovi.create_opensearch_vector_client("https://endpoint", "my-index", 1024, MagicMock())
 
         with patch.object(ovi, "OpensearchVectorClient", side_effect=[first_client, second_client]):
             with patch.object(ovi, "create_os_client", return_value=MagicMock()):
@@ -155,15 +159,10 @@ class TestCreateOpensearchVectorClient:
                         # the first attempt's inner wait to exit as not-available.
                         with patch.object(ovi.time, "time", side_effect=[0, 0, 60, 0, 0, 0]):
                             with patch.object(ovi.time, "sleep"):
-                                with patch.object(ovi, "asyncio_run") as mock_async_run:
-                                    result = ovi.create_opensearch_vector_client(
-                                        "https://endpoint", "my-index", 1024, MagicMock()
-                                    )
-                                    assert result is second_client
-                                    # first attempt's sync client closed directly, async client
-                                    # closed via asyncio_run(...close()) — no leak
-                                    assert first_client._os_client.close.called
-                                    assert mock_async_run.called
+                                result = asyncio.run(notebook_cell())
+
+        assert result is second_client
+        assert first_client._os_client.close.called
 
     def test_client_kwargs_positional_binds_to_client_kwargs_not_sigv4(self):
         captured = {}

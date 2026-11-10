@@ -144,6 +144,25 @@ class TestOpenSearchVectorIndexFactory:
             _, kwargs = mock_cls.for_index.call_args
             assert kwargs.get("is_sigv4_auth") is True
 
+    @pytest.mark.parametrize("endpoint", [
+        "https://abc.us-east-1.aoss.amazonaws.com/",
+        "https://abc.us-east-1.aoss.amazonaws.com:443",
+    ])
+    def test_try_create_aoss_host_with_path_or_port_keeps_sigv4(self, endpoint):
+        from graphrag_toolkit.lexical_graph.storage.vector.opensearch_vector_index_factory import OpenSearchVectorIndexFactory
+
+        mock_cls = MagicMock()
+        mock_cls.for_index.return_value = MagicMock()
+
+        with patch.dict("sys.modules", {
+            "graphrag_toolkit.lexical_graph.storage.vector.opensearch_vector_indexes": MagicMock(
+                OpenSearchIndex=mock_cls
+            )
+        }):
+            OpenSearchVectorIndexFactory().try_create(["chunk"], endpoint)
+            _, kwargs = mock_cls.for_index.call_args
+            assert kwargs.get("is_sigv4_auth") is True
+
     def test_try_create_aoss_prefix_empty_endpoint_raises(self):
         import pytest
         from graphrag_toolkit.lexical_graph.storage.vector.opensearch_vector_index_factory import OpenSearchVectorIndexFactory

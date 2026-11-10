@@ -15,7 +15,6 @@ from llama_index.core.schema import BaseNode, NodeWithScore, QueryBundle
 from llama_index.core.vector_stores.types import  VectorStoreQueryResult, VectorStoreQueryMode, MetadataFilters, MetadataFilter
 from llama_index.core.indices.utils import embed_nodes
 from llama_index.core.vector_stores.types import MetadataFilters
-from llama_index.core.async_utils import asyncio_run
 
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig, is_datetime_key, format_datetime
 from graphrag_toolkit.lexical_graph.versioning import  VALID_FROM, VALID_TO, TIMESTAMP_LOWER_BOUND, TIMESTAMP_UPPER_BOUND
@@ -166,8 +165,8 @@ def create_os_client(endpoint, is_sigv4_auth=True, **kwargs):
 
         auth = Urllib3AWSV4SignerAuth(credentials, region, service)
 
-    # SigV4 requests must always go over TLS. On the non-AOSS path honor an explicit
-    # http:// scheme and default to TLS otherwise. A caller can still override via client_kwargs.
+    # SigV4 (AOSS) defaults to TLS. On the non-AOSS path honor an explicit http:// scheme
+    # and default to TLS otherwise. A caller can still override via client_kwargs.
     use_ssl = kwargs.get('use_ssl', True if is_sigv4_auth else not endpoint.lower().startswith('http://'))
     if auth and not use_ssl:
         logger.warning('Connecting with authentication over plain HTTP; credentials will be sent unencrypted')
@@ -292,9 +291,9 @@ def _is_nextgen_incompatible_field_error(e:'RequestError') -> bool:
     return match is not None and match.group(1) in _NEXTGEN_UNSUPPORTED_FIELDS
 
 
-def _build_index_mapping(dimensions, nextgen: bool) -> Dict:
+def _build_index_mapping(dimensions, nextgen: bool, engine: Optional[str] = None) -> Dict:
     """Builds the knn_vector index mapping: NextGen if nextgen is True, otherwise Classic
-    (faiss, or nmslib as the default)."""
+    with engine, which defaults to GraphRAGConfig.opensearch_engine (faiss or nmslib)."""
     embedding_field = 'embedding'
 
     if nextgen:
@@ -318,7 +317,7 @@ def _build_index_mapping(dimensions, nextgen: bool) -> Dict:
             }
         }
 
-    if GraphRAGConfig.opensearch_engine.lower() == 'faiss':
+    if (engine or GraphRAGConfig.opensearch_engine).lower() == 'faiss':
 
         method = {
             "name": "hnsw",
@@ -394,14 +393,14 @@ def _create_or_check_index(client, index_name, idx_conf, writeable, endpoint) ->
     return exists
 
 
-def _try_create_index(client, index_name, dimensions, writeable, endpoint, nextgen: bool, allow_retry: bool) -> bool:
-    idx_conf = _build_index_mapping(dimensions, nextgen)
+def _try_create_index(client, index_name, dimensions, writeable, endpoint, nextgen: bool, allow_retry: bool, engine: Optional[str] = None) -> bool:
+    idx_conf = _build_index_mapping(dimensions, nextgen, engine)
     try:
         return _create_or_check_index(client, index_name, idx_conf, writeable, endpoint)
     except RequestError as e:
         if allow_retry and _is_nextgen_incompatible_field_error(e):
             logger.debug(f'Classic mapping rejected by a NextGen collection, retrying with the NextGen mapping [index_name: {index_name}, endpoint: {endpoint}]')
-            return _try_create_index(client, index_name, dimensions, writeable, endpoint, nextgen=True, allow_retry=False)
+            return _try_create_index(client, index_name, dimensions, writeable, endpoint, nextgen=True, allow_retry=False, engine=engine)
         _handle_index_create_request_error(e, index_name, endpoint, nextgen)
         return False
 
@@ -430,7 +429,7 @@ def index_exists(endpoint, index_name, dimensions, writeable, client_kwargs=None
         is_sigv4_auth: True (default) for Amazon OpenSearch Serverless (AOSS). False for
             an OpenSearch endpoint that isn't AOSS; skips SigV4.
         client_kwargs: Optional dict of keyword arguments passed through to the
-            OpenSearch client (e.g. ``{"use_ssl": False}`` for a plain-HTTP endpoint).
+            OpenSearch client (e.g. ``{"verify_certs": False}`` for a self-signed certificate).
             ``pool_maxsize`` defaults to 1 unless overridden here.
 
     Returns:
@@ -455,6 +454,8 @@ def index_exists(endpoint, index_name, dimensions, writeable, client_kwargs=None
             client, index_name, dimensions, writeable, endpoint,
             nextgen=(generation == OpenSearchServerlessGeneration.NEXTGEN),
             allow_retry=(generation is None),
+            # OpenSearch 3.0+ refuses new nmslib indexes; faiss works on every OpenSearch release.
+            engine=None if is_sigv4_auth else 'faiss',
         )
     finally:
         client.close()
@@ -527,11 +528,7 @@ def create_opensearch_vector_client(endpoint, index_name, dimensions, embed_mode
                 logger.debug(f'Index online [index_name: {index_name}, endpoint: {endpoint}, elapsed_seconds: {elapsed}]')
             else:
                 logger.debug(f'Index not yet available, recreating client [index_name: {index_name}, endpoint: {endpoint}, elapsed_seconds: {elapsed}]')
-                # Close both clients before recreating; the async client holds its own
-                # connection pool, so dropping it without closing would leak on every
-                # retry while the index finishes provisioning.
                 client._os_client.close()
-                asyncio_run(client._os_async_client.close())
                 client = None
 
         except NotFoundError as err:
