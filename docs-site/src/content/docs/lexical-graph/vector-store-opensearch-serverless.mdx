@@ -148,7 +148,9 @@ with VectorStoreFactory.for_vector_store(
     ...
 ```
 
-Any `https://`/`http://` endpoint that isn't an Amazon OpenSearch Serverless domain is treated as a self-managed OpenSearch cluster (use the `aoss://` prefix for Serverless). Use `https://` to connect over SSL, the toolkit's default (matching OpenSearch, which ships with SSL enabled), or `http://` for a plain-HTTP instance. An endpoint without a port defaults to 9200.
+Any `https://`/`http://` endpoint that isn't an Amazon OpenSearch Serverless domain is treated as a self-managed OpenSearch cluster (use the `aoss://` prefix for Serverless). Use `https://` to connect over SSL, the toolkit's default (matching OpenSearch, which ships with SSL enabled), or `http://` for a plain-HTTP instance. Include the port: opensearch-py connects an `https://` endpoint without one to port 443, not 9200.
+
+The toolkit creates OpenSearch indexes with the `faiss` engine, which every OpenSearch release supports. OpenSearch 3.0 and later refuse new `nmslib` indexes, so `OPENSEARCH_ENGINE` applies only to Amazon OpenSearch Serverless.
 
 A default local OpenSearch (Docker or Finch) uses a self-signed certificate, so the example above fails certificate verification until you either trust its CA or disable verification with `client_kwargs={'verify_certs': False}` (see the self-signed example below). Certificate verification stays on by default.
 
