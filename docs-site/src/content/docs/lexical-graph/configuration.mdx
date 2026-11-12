@@ -64,18 +64,18 @@ The following parameters configure the rerankers used by query retrievers:
 | `reranking_model` | Local reranker model (mixedbread-ai) | `mixedbread-ai/mxbai-rerank-xsmall-v1` | `RERANKING_MODEL` |
 | `bedrock_reranking_model` | Amazon Bedrock reranker model | `cohere.rerank-v3-5:0` | `BEDROCK_RERANKING_MODEL` |
 
-The following parameter applies only when using Amazon OpenSearch Serverless as a vector store:
-
-| Parameter | Description | Default | Environment Variable |
-| ------------- | ------------- | ------------- | ------------- |
-| `opensearch_engine` | OpenSearch kNN engine | `nmslib` | `OPENSEARCH_ENGINE` |
-
 The following parameters apply only when using an OpenSearch endpoint (`https://` or `http://`) that isn't Amazon OpenSearch Serverless. Set both for HTTP basic auth, or neither to connect without auth:
 
 | Parameter | Description | Default | Environment Variable |
 | ------------- | ------------- | ------------- | ------------- |
 | `opensearch_username` | Basic-auth username | `None` | `OPENSEARCH_USERNAME` |
 | `opensearch_password` | Basic-auth password | `None` | `OPENSEARCH_PASSWORD` |
+
+The following parameter applies only when using Amazon OpenSearch Serverless as a vector store:
+
+| Parameter | Description | Default | Environment Variable |
+| ------------- | ------------- | ------------- | ------------- |
+| `opensearch_engine` | OpenSearch kNN engine | `nmslib` | `OPENSEARCH_ENGINE` |
 
 The following parameters configure local filesystem paths for container/EKS deployments:
 
