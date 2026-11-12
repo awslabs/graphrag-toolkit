@@ -70,6 +70,13 @@ The following parameter applies only when using Amazon OpenSearch Serverless as 
 | ------------- | ------------- | ------------- | ------------- |
 | `opensearch_engine` | OpenSearch kNN engine | `nmslib` | `OPENSEARCH_ENGINE` |
 
+The following parameters apply only when using an OpenSearch endpoint (`https://` or `http://`) that isn't Amazon OpenSearch Serverless. Set both for HTTP basic auth, or neither to connect without auth:
+
+| Parameter | Description | Default | Environment Variable |
+| ------------- | ------------- | ------------- | ------------- |
+| `opensearch_username` | Basic-auth username | `None` | `OPENSEARCH_USERNAME` |
+| `opensearch_password` | Basic-auth password | `None` | `OPENSEARCH_PASSWORD` |
+
 The following parameters configure local filesystem paths for container/EKS deployments:
 
 | Parameter | Description | Default | Environment Variable |
