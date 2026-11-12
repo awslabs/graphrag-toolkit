@@ -14,7 +14,7 @@ Skipped unless OPENSEARCH_TEST_ENDPOINT is set. To run locally:
         -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true \\
         opensearchproject/opensearch:3
     OPENSEARCH_TEST_ENDPOINT=http://localhost:9200 \\
-        pytest tests/integration/storage/vector/test_opensearch_live.py
+        pytest --no-cov tests/integration/storage/vector/test_opensearch_live.py
 
     # HTTPS with basic auth, verifying the container's demo CA
     finch run -d --name os-live-tls -p 9200:9200 -e discovery.type=single-node \\
@@ -22,7 +22,7 @@ Skipped unless OPENSEARCH_TEST_ENDPOINT is set. To run locally:
     finch cp os-live-tls:/usr/share/opensearch/config/root-ca.pem /tmp/os-root-ca.pem
     OPENSEARCH_TEST_ENDPOINT=https://localhost:9200 OPENSEARCH_TEST_CA_CERTS=/tmp/os-root-ca.pem \\
         OPENSEARCH_USERNAME=admin OPENSEARCH_PASSWORD='<password>' \\
-        pytest tests/integration/storage/vector/test_opensearch_live.py
+        pytest --no-cov tests/integration/storage/vector/test_opensearch_live.py
 
 Run it on its own: the unit tests install opensearch-py fakes for the session.
 """
@@ -33,6 +33,13 @@ import uuid
 from typing import List
 
 import pytest
+
+ENDPOINT = os.environ.get('OPENSEARCH_TEST_ENDPOINT')
+
+# Skip before importing anything: importing the real opensearch-py here would
+# shadow the fakes the unit tests install later in the same session.
+if not ENDPOINT:
+    pytest.skip('set OPENSEARCH_TEST_ENDPOINT to a running OpenSearch server to run this live test', allow_module_level=True)
 
 opensearchpy = pytest.importorskip('opensearchpy')
 pytest.importorskip('llama_index.vector_stores.opensearch')
@@ -51,13 +58,6 @@ from graphrag_toolkit.lexical_graph.storage import VectorStoreFactory
 from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY
 from graphrag_toolkit.lexical_graph.storage.vector.multi_tenant_vector_store import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.storage.vector.opensearch_vector_indexes import create_os_client
-
-ENDPOINT = os.environ.get('OPENSEARCH_TEST_ENDPOINT')
-
-pytestmark = pytest.mark.skipif(
-    not ENDPOINT,
-    reason='set OPENSEARCH_TEST_ENDPOINT to a running OpenSearch server to run this live test',
-)
 
 # Three unit vectors and the text each one embeds. A query for "north-ish" is
 # closest to north, then east, then south.
