@@ -54,13 +54,10 @@ class OpenSearchVectorIndexFactory(VectorIndexFactoryMethod):
         elif vector_index_info.startswith('https://') and (urlparse(vector_index_info).hostname or '').endswith(OPENSEARCH_SERVERLESS_DNS):
             endpoint = vector_index_info
         elif vector_index_info.startswith('https://') or vector_index_info.startswith('http://'):
-            # Any other http(s) endpoint is a self-managed (non-AOSS) OpenSearch cluster,
-            # so no prefix is required; aoss:// and bare AOSS domains are handled above.
             endpoint = vector_index_info
             is_sigv4_auth = False
         if endpoint:
-            # is_sigv4_auth is derived from the connection-string scheme above; drop any
-            # caller-supplied duplicate so it doesn't collide with the keyword below.
+            # The URL decides is_sigv4_auth; drop a caller-supplied duplicate.
             kwargs.pop('is_sigv4_auth', None)
             try:
                 from graphrag_toolkit.lexical_graph.storage.vector.opensearch_vector_indexes import OpenSearchIndex

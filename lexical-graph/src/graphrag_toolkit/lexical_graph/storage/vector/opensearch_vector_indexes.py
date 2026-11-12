@@ -154,7 +154,6 @@ def create_os_client(endpoint, is_sigv4_auth=True, **kwargs):
             A configured client instance for interacting with OpenSearch.
 
     """
-    # TODO(#407): support auth methods beyond SigV4 and basic auth
     if not is_sigv4_auth:
         auth = _basic_http_auth()
     else:
@@ -165,8 +164,7 @@ def create_os_client(endpoint, is_sigv4_auth=True, **kwargs):
 
         auth = Urllib3AWSV4SignerAuth(credentials, region, service)
 
-    # SigV4 (AOSS) defaults to TLS. On the non-AOSS path honor an explicit http:// scheme
-    # and default to TLS otherwise. A caller can still override via client_kwargs.
+    # AOSS always uses TLS; OpenSearch uses TLS unless the URL is http://.
     use_ssl = kwargs.get('use_ssl', True if is_sigv4_auth else not endpoint.lower().startswith('http://'))
     if auth and not use_ssl:
         logger.warning('Connecting with authentication over plain HTTP; credentials will be sent unencrypted')
@@ -208,7 +206,6 @@ def create_os_async_client(endpoint, is_sigv4_auth=True, **kwargs):
     Returns:
         AsyncOpenSearch: An instantiated asynchronous OpenSearch client.
     """
-    # TODO(#407): support auth methods beyond SigV4 and basic auth
     if not is_sigv4_auth:
         auth = _basic_http_auth()
     else:
