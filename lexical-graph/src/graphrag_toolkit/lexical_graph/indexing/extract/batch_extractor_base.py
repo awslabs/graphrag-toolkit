@@ -256,10 +256,8 @@ class BatchExtractorBase(BaseExtractor):
             if recorded is not None:
                 recovered = self._recover_partition(recorded, len(node_batch), s3_client, bedrock_client)
                 if recovered is not None:
-                    for (node_id, text) in recovered:
-                        yield (node_id, text)
                     self.manifest_store.write(replace(recorded, state=COMPLETE), s3_client)
-                    return
+                    return recovered
 
             attempt = recorded.attempt + 1 if recorded is not None else 1
 
@@ -357,13 +355,10 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch outputs] Batch output files ready [files: {output_file_stats}]')
 
             # 4 - Once complete, process batch output
-            described = 0
-            for (node_id, text) in process_batch_output_sync(output_dir, input_filename, self.llm):
-                described += 1
-                yield (node_id, text)
+            results = list(process_batch_output_sync(output_dir, input_filename, self.llm))
 
             # Left as submitted when the output is short, so a restart redoes it.
-            if partition and self._describes_every_node(described, len(node_batch), partition, submitted.get('job_name')):
+            if partition and self._describes_every_node(len(results), len(node_batch), partition, submitted.get('job_name')):
                 self.manifest_store.write(record(COMPLETE), s3_client)
 
             batch_end = time.time()
@@ -375,6 +370,8 @@ class BatchExtractorBase(BaseExtractor):
 
                 logger.debug(f'[{self.description} batch] Deleting batch directory: {root_dir}' )
                 shutil.rmtree(root_dir, onerror=log_delete_error)
+
+            return results
 
         except Exception as e:
             batch_end = time.time()

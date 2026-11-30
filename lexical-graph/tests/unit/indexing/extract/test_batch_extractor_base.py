@@ -1,6 +1,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import os
+import threading
 import pytest
 from dataclasses import replace
 from unittest.mock import Mock, patch
@@ -537,3 +540,102 @@ class TestTheOutputPrefixARecordPointsAt:
 
         assert not submit.called
         assert results == _extracted()
+
+
+class TestBatchesRunConcurrently:
+
+    @staticmethod
+    def _extractor(tmp_path, manifest_store=None):
+        return _Extractor(
+            batch_config=BatchConfig(
+                role_arn='arn:role', region='us-east-1', bucket_name='b',
+                max_batch_size=100, max_num_concurrent_batches=2,
+            ),
+            llm=_llm(),
+            prompt_template='{text}',
+            batch_inference_dir=str(tmp_path),
+            description='topic',
+            manifest_store=manifest_store,
+        )
+
+    @staticmethod
+    def _two_batches():
+        nodes = [TextNode(text=f'text {i}', id_=f'c{i}') for i in range(200)]
+        return nodes, [nodes[:100], nodes[100:]]
+
+    def _process(self, tmp_path, submit, manifest_store=None):
+        extractor = self._extractor(tmp_path, manifest_store)
+        nodes, _ = self._two_batches()
+
+        with (
+            patch(f'{MODULE}.GraphRAGConfig'),
+            patch(f'{MODULE}.create_and_run_batch_job', side_effect=submit) as create,
+            patch(f'{MODULE}.download_output_files'),
+            patch(f'{MODULE}.process_batch_output_sync', side_effect=self._echo_inputs),
+        ):
+            return list(extractor._process_nodes(nodes)), create
+
+    @staticmethod
+    def _echo_inputs(output_dir, input_filename, llm):
+        with open(os.path.join(os.path.dirname(output_dir), 'inputs', input_filename)) as f:
+            return [(json.loads(line)['recordId'], 'extracted') for line in f]
+
+    def test_two_batches_are_in_flight_together(self, tmp_path):
+        """Both jobs must be submitted before either one finishes."""
+        both_submitted = threading.Barrier(2, timeout=5)
+
+        nodes, create = self._process(tmp_path, lambda *args, **kwargs: both_submitted.wait())
+
+        assert create.call_count == 2
+        assert len(nodes) == 200
+
+    def test_a_restart_reuses_every_recorded_job(self, tmp_path):
+        """Both partitions must be recovered from their recorded jobs while the other is in flight."""
+        both_downloading = threading.Barrier(2, timeout=5)
+        store = Mock(run_id='run-1')
+        store.read.side_effect = lambda partition, s3_client: PartitionRecord(
+            partition_id=partition, attempt=1, state=SUBMITTED,
+            job_arn=f'arn:{partition}', output_path='out/', input_filename=partition,
+        )
+        bedrock_client = Mock()
+        bedrock_client.get_model_invocation_job.return_value = {'status': 'Completed'}
+
+        nodes, batches = self._two_batches()
+        outputs = {
+            partition_id([n.node_id for n in batch], stage='topic'): [(n.node_id, 'extracted') for n in batch]
+            for batch in batches
+        }
+
+        with (
+            patch(f'{MODULE}.GraphRAGConfig', Mock(bedrock=bedrock_client)),
+            patch(f'{MODULE}.create_and_run_batch_job') as submit,
+            patch(f'{MODULE}.download_output_files', side_effect=lambda *args: both_downloading.wait()),
+            patch(f'{MODULE}.process_batch_output_sync', side_effect=lambda output_dir, name, llm: outputs[name]),
+        ):
+            extracted = list(self._extractor(tmp_path, store)._process_nodes(nodes))
+
+        assert not submit.called
+        assert len(extracted) == 200
+        assert sorted((r.args[0].partition_id, r.args[0].state) for r in store.write.call_args_list) == sorted(
+            (partition, COMPLETE) for partition in outputs
+        )
+
+    def test_a_failed_batch_leaves_the_other_recorded_complete(self, tmp_path):
+        """A restart must find the batch that succeeded beside the one that failed."""
+        store = Mock(run_id='run-1')
+        store.read.return_value = None
+        both_submitted = threading.Barrier(2, timeout=5)
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            kwargs['on_submitted'](f'arn:{batch_suffix}', kwargs['job_name'])
+            both_submitted.wait()
+            if batch_suffix.startswith('0-'):
+                raise RuntimeError('job failed')
+
+        with pytest.raises(BatchJobError, match='job failed'):
+            self._process(tmp_path, submit, store)
+
+        written = [r.args[0] for r in store.write.call_args_list]
+        succeeded = partition_id([n.node_id for n in self._two_batches()[1][1]], stage='topic')
+        assert sorted(r.state for r in written) == sorted([SUBMITTED, SUBMITTED, COMPLETE])
+        assert [r.partition_id for r in written if r.state == COMPLETE] == [succeeded]
