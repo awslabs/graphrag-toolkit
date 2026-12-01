@@ -8,6 +8,7 @@ Bedrock batch/auto-tuned path, with the same per-document isolation holding
 in both."""
 
 import pytest
+from llama_index.core.llms import MockLLM
 from llama_index.core.schema import Document
 
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_pipeline import (
@@ -120,7 +121,7 @@ class TestCustomExtractionPipelineBatchRouting:
         )
 
     def test_batch_stage_from_a_custom_pipeline_is_detected_by_extraction_pipeline(self):
-        batch_stage = BatchLLMPropositionStage(batch_config=self._batch_config())
+        batch_stage = BatchLLMPropositionStage(batch_config=self._batch_config(), llm=MockLLM())
 
         builder = PipelineBuilder()
         builder.add(batch_stage)
@@ -146,7 +147,7 @@ class TestCustomExtractionPipelineBatchRouting:
         stages, so a custom pipeline that wires both must not silently
         pretend to work. Reject it explicitly at build time instead.
         """
-        batch_stage = BatchLLMPropositionStage(batch_config=self._batch_config())
+        batch_stage = BatchLLMPropositionStage(batch_config=self._batch_config(), llm=MockLLM())
         custom_stage = CustomExtractionStage(
             extractor_fn=in_house_ner, input_keys=batch_stage.output_keys(), output_keys=['entities']
         )
