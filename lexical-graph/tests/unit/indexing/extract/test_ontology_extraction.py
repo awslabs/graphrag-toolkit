@@ -398,11 +398,13 @@ class TestOntologiesThatAreNotTheFixture:
     @pytest.mark.parametrize('turtle,expected', [
         ('@prefix : <urn:base#> . <urn:base> a owl:Ontology .', 'urn:base#'),
         ('<urn:header> a owl:Ontology . <urn:header#A> a owl:Class .', 'urn:header'),
+        ('@base <http://example.com/based/> . <A> a owl:Class .', 'urn:given#'),
     ])
     def test_the_namespace_prefers_an_in_file_declaration(self, turtle, expected):
-        """In priority order: the `@prefix :` declaration, then rdflib's default
-        namespace, then the first `owl:Ontology` subject, then the supplied base -
-        last, so a declaration in the file always wins."""
+        """In priority order: the `@prefix :` declaration, then the first
+        `owl:Ontology` subject, then the supplied base - last, so a declaration
+        in the file always wins. rdflib does not keep a Turtle `@base`, so it is
+        not a namespace source."""
         ontology = Ontology.from_turtle_string(self.PREFIXES + turtle, base_iri='urn:given#')
         assert ontology.namespace == expected
 
