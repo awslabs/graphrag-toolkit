@@ -181,6 +181,29 @@ class RetrievalConfig:
 
 
 @dataclass(frozen=True)
+class GraphQueryAgentConfig:
+    """The LLM + graph-query baseline in place of BYOKG; off by default. graph is the
+    Neptune Analytics graph it queries (neptune-graph://<graph id>)."""
+    enabled: bool = False
+    graph: Optional[str] = None
+    # BYOKG's ceiling at its defaults: 2 KG-Linker + 12 exploration + 1 answer calls.
+    max_calls: int = 15
+    max_result_chars: int = 8000
+
+    def __post_init__(self):
+        for name in ('max_calls', 'max_result_chars'):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 2:
+                raise ValueError(f'{name} must be an integer >= 2, got {value!r}')
+        if self.enabled and not (self.graph or '').startswith('neptune-graph://'):
+            raise ValueError(f'the graph-query baseline needs graph=neptune-graph://<graph id>, got {self.graph!r}')
+
+    @property
+    def graph_id(self) -> str:
+        return self.graph[len('neptune-graph://'):]
+
+
+@dataclass(frozen=True)
 class AnswerSelectionConfig:
     """Rerank and prune the context, then answer with the grounded prompt; off
     reproduces the library defaults."""
@@ -361,7 +384,7 @@ def _file_sha256(path: str) -> str:
 # repo, not in byokg_rag, so the package hash cannot see a scorer change.
 BENCHMARK_CODE = (os.path.abspath(__file__),) + tuple(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'utils', name)
-    for name in ('byokg_kgqa.py', 'bedrock_usage.py'))
+    for name in ('byokg_kgqa.py', 'bedrock_usage.py', 'graph_query_agent.py', 'kgqa_neptune.py', 'mcp_stdio.py'))
 
 
 def provenance(counter, data_files: Optional[Dict[str, str]] = None,
@@ -369,7 +392,8 @@ def provenance(counter, data_files: Optional[Dict[str, str]] = None,
                data_sha256: Optional[Dict[str, str]] = None,
                embedding_dim: Optional[int] = None,
                answer_selection: Optional[Dict[str, Any]] = None,
-               traversal: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+               traversal: Optional[Dict[str, Any]] = None,
+               graph_query_agent: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """What produced a result, so two runs can be shown to differ only in the code
     under test.
 
@@ -413,6 +437,7 @@ def provenance(counter, data_files: Optional[Dict[str, str]] = None,
         'retrieval': retrieval_provenance(retrieval or RetrievalConfig(), embedding_dim),
         'answer_selection': answer_selection or answer_selection_provenance(AnswerSelectionConfig(), None),
         'traversal': traversal or {'steps': None},
+        'graph_query_agent': graph_query_agent,
     }
 
 
@@ -529,7 +554,18 @@ def run_question(engine, counter: CountingGenerator, question: Question,
     # Mentions and draft answers both seed retrieval, so both count.
     record['linked_seeds'] = list(dict.fromkeys(seeds))
     record['seed_recall'] = seed_recall(question.q_entities, record['linked_seeds'])
+    # The context before answer selection. A question that failed before selection
+    # counts as not found, as in answer_in_context.
+    if selector is not None:
+        before = retrieved[-1] if retrieved else []
+        record['retrieved_context_lines'] = len(before)
+        record['answer_in_retrieved_context'] = answer_in_context(before, question.answers)
+    return _finish_record(engine, usage, question, record)
 
+
+def _finish_record(engine, usage: Optional[UsageRecordingClient], question: Question,
+                   record: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the no-KG answer and every score to a record whose KG path has run."""
     # No-KG answer: the BYOKG answer prompt with an empty graph context. Feeds the
     # LLM-only baseline, MedQA's H@2 second guess and the showcase gate. Its own try,
     # so a throttle here cannot turn a BYOKG success into a miss; outside the timer
@@ -551,29 +587,52 @@ def run_question(engine, counter: CountingGenerator, question: Question,
         record['predictions'], record['vanilla_predictions'], question.answers)
     record['f1'] = f1(record['predictions'], question.answers)
     record['answer_in_context'] = answer_in_context(record['context'], question.answers)
-    # None without answer selection: the context is then the retrieved one. With it, a
-    # question that failed before selection counts as not found, as in answer_in_context.
-    if selector is not None:
-        before = retrieved[-1] if retrieved else []
-        record['retrieved_context_lines'] = len(before)
-        record['answer_in_retrieved_context'] = answer_in_context(before, question.answers)
-    else:
-        record['retrieved_context_lines'] = record['answer_in_retrieved_context'] = None
+    # Set by run_question with answer selection; None on the other paths.
+    record.setdefault('retrieved_context_lines', None)
+    record.setdefault('answer_in_retrieved_context', None)
     record['showcase'] = showcase_reasons(record)
     return record
+
+
+def run_agent_question(agent, engine, counter: CountingGenerator, question: Question,
+                       schema: Dict[str, Any], hops: Optional[int]) -> Dict[str, Any]:
+    """Score one question with the LLM + graph-query baseline in place of BYOKG's KG
+    path; the record has BYOKG's fields, so both arms are scored identically."""
+    usage = counter.usage
+    record: Dict[str, Any] = {
+        'id': question.id, 'question': question.question, 'answers': question.answers,
+        'q_entities': question.q_entities, 'qtype': question.qtype, 'hops': hops,
+    }
+    usage.reset()
+    start = time.monotonic()
+    try:
+        result = agent.answer(question.question, schema)
+        record.update(latency_s=round(time.monotonic() - start, 2), llm_calls=result.calls,
+                      predictions=result.predictions, context=result.context,
+                      context_chars=sum(len(c) for c in result.context), error=None,
+                      agent_trace=result.trace, agent_stop=result.stop)
+    except Exception as e:  # recorded per question; the run continues
+        logger.exception('question %s failed', question.id)
+        record.update(predictions=[], context=[], context_chars=0, latency_s=None, llm_calls=None,
+                      error=f'{type(e).__name__}: {e}', agent_trace=[], agent_stop=None)
+    record.update(kg_linker_artifacts=[], llm_tokens=usage.snapshot(), exploration=None,
+                  exploration_budget=None, linked_seeds=[], seed_recall=None)
+    return _finish_record(engine, usage, question, record)
 
 
 def run_once(engine, counter, questions: Sequence[Question], schemas: Dict[str, Any],
              hops: Dict[str, Optional[int]], metric: str, iterations: int,
              out_dir: str, run_key: Optional[str] = None,
-             answer_prompt: Optional[str] = None) -> Dict[str, Any]:
+             answer_prompt: Optional[str] = None,
+             question_runner: Optional[Callable[..., Dict[str, Any]]] = None) -> Dict[str, Any]:
     os.makedirs(out_dir, exist_ok=True)
     records = []
     with open(os.path.join(out_dir, 'predictions.jsonl'), 'w', encoding='utf-8') as preds, \
             open(os.path.join(out_dir, 'showcase_candidates.jsonl'), 'w', encoding='utf-8') as show:
         for i, q in enumerate(questions, 1):
-            record = run_question(engine, counter, q, schemas[q.id], hops[q.id], iterations,
-                                  answer_prompt=answer_prompt)
+            record = (question_runner(q, schemas[q.id], hops[q.id]) if question_runner else
+                      run_question(engine, counter, q, schemas[q.id], hops[q.id], iterations,
+                                   answer_prompt=answer_prompt))
             records.append(record)
             preds.write(json.dumps(record) + '\n')
             if record['showcase']:
@@ -652,7 +711,7 @@ def run_key(question_ids: Sequence[str], single_best_match: bool, iterations: in
                'byokg_rag_source': prov['byokg_rag_source_sha256'],
                'benchmark_code': prov['benchmark_code_sha256'], 'data': prov['data_sha256'],
                'retrieval': prov['retrieval'], 'answer_selection': prov['answer_selection'],
-               'traversal': prov.get('traversal')}
+               'traversal': prov.get('traversal'), 'graph_query_agent': prov.get('graph_query_agent')}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -725,7 +784,9 @@ def run_benchmark(dataset: str, data_dir: str, out: str, limit: Optional[int] = 
                   answer_selection: Optional[AnswerSelectionConfig] = None,
                   before_embeddings: Optional[Callable[[str], None]] = None,
                   after_embeddings: Optional[Callable[[str], None]] = None,
-                  traversal_steps: Optional[int] = None) -> Dict[str, Any]:
+                  traversal_steps: Optional[int] = None,
+                  graph_query_agent: Optional[GraphQueryAgentConfig] = None,
+                  neptune_s3_uri: Optional[str] = None) -> Dict[str, Any]:
     """Run every (single_best_match setting × repeat) and write aggregate.json.
 
     after_run(run_dir, relative_path) is called as each run finishes, so callers can
@@ -738,10 +799,18 @@ def run_benchmark(dataset: str, data_dir: str, out: str, limit: Optional[int] = 
     runs before they are loaded or built (to fetch a shared cache) and
     after_embeddings(cache_dir) once they exist, before any question runs.
     traversal_steps sets the exploration steps per round (None: the library default);
-    rounds are iterations.
+    rounds are iterations. graph_query_agent runs the LLM + graph-query baseline
+    instead of BYOKG, with its graph export published under neptune_s3_uri.
     """
     validate_config(single_best_match, runs, iterations)
     validate_traversal_steps(traversal_steps)
+    agent_config = graph_query_agent or GraphQueryAgentConfig()
+    if agent_config.enabled:
+        if (retrieval or RetrievalConfig()) != RetrievalConfig() or traversal_steps is not None or (
+                answer_selection is not None and answer_selection.enabled):
+            raise ValueError('the graph-query baseline replaces BYOKG: run it with the BYOKG options off')
+        if not neptune_s3_uri:
+            raise ValueError('the graph-query baseline needs an S3 prefix for the graph export neptune.load reads')
     retrieval = retrieval or RetrievalConfig()
     spec = DATASETS[dataset]
     data_sha256 = {'questions': _file_sha256(os.path.join(data_dir, spec.questions_file)),
@@ -767,6 +836,11 @@ def run_benchmark(dataset: str, data_dir: str, out: str, limit: Optional[int] = 
         spec.schema_mode, graph, questions[0])
     schemas = {q.id: shared or build_schema(spec.schema_mode, graph, q) for q in questions}
     hops = {q.id: hop_distance(graph, q.q_entities, q.a_entities) for q in questions}
+    if agent_config.enabled:
+        return run_graph_query_baseline(
+            dataset, graph, data_sha256, questions, n_available, schemas, hops, data_dir, out, runs,
+            model, region, resume, after_run, agent_config, neptune_s3_uri,
+            {'limit': limit, 'seed': seed, 'runs': runs, 'region': region, 'medqa_kg_filter': medqa_kg_filter})
     cache_dir = (embedding_cache_dir(data_dir, data_sha256['graph'], retrieval)
                  if retrieval.needs_embeddings else None)
     if cache_dir and before_embeddings:
@@ -824,6 +898,108 @@ def run_benchmark(dataset: str, data_dir: str, out: str, limit: Optional[int] = 
         logger.info('%s %s: %s %.1f (min %.1f, max %.1f over %d runs) | %s', dataset, tag,
                     agg['metric'], agg['mean'], agg['min'], agg['max'], agg['runs'],
                     spec.paper_reference)
+    return report
+
+
+GRAPH_QUERY_TAG = 'graph-query-agent'
+
+
+def _neptune_clients(region: Optional[str]):
+    import boto3
+    from botocore.config import Config
+    region = region or boto3.session.Session().region_name
+    # Queries get the usual retries; a load runs for minutes and must never be resent.
+    query = boto3.client('neptune-graph', region_name=region,
+                         config=Config(read_timeout=300, retries={'total_max_attempts': 3, 'mode': 'standard'}))
+    load = boto3.client('neptune-graph', region_name=region,
+                        config=Config(read_timeout=3600, retries={'total_max_attempts': 1, 'mode': 'standard'}))
+    return region, query, load
+
+
+def prepare_neptune_graph(graph: Dict[str, Any], dataset: str, graph_sha256: str, data_dir: str,
+                          s3_uri: str, config: GraphQueryAgentConfig, region: Optional[str]):
+    """Export the graph (once per graph file), publish it under s3_uri/neptune/ and load
+    it into config's graph unless it already holds it. Returns the NeptuneGraph, the
+    export manifest and the loaded counts."""
+    from benchmarks.utils import kgqa_neptune
+    key = kgqa_neptune.export_key(graph_sha256)
+    local = os.path.join(data_dir, 'neptune', key)
+    manifest_path = os.path.join(local, 'manifest.json')
+    if os.path.exists(manifest_path):
+        with open(manifest_path, encoding='utf-8') as f:
+            manifest = json.load(f)
+    else:
+        manifest = kgqa_neptune.export_csv(graph, local, dataset, graph_sha256,
+                                           temporal_qualifiers=DATASETS[dataset].schema_mode == 'base_relations')
+    s3_prefix = f"{s3_uri.rstrip('/')}/neptune/{key}"
+    s3 = _s3_client()
+    if kgqa_neptune.published_manifest(s3, s3_prefix) is None:
+        kgqa_neptune.upload_export(s3, local, s3_prefix)
+    region, query_client, load_client = _neptune_clients(region)
+    neptune = kgqa_neptune.NeptuneGraph(query_client, config.graph_id, load_client=load_client)
+    counts = kgqa_neptune.ensure_loaded(neptune, manifest, s3_prefix, region)
+    return neptune, manifest, counts, region
+
+
+def run_graph_query_baseline(dataset: str, graph: Dict[str, Any], data_sha256: Dict[str, str],
+                             questions: Sequence[Question], n_available: int, schemas: Dict[str, Any],
+                             hops: Dict[str, Optional[int]], data_dir: str, out: str, runs: int,
+                             model: Optional[str], region: Optional[str], resume: bool,
+                             after_run: Optional[Callable[[str, str], None]],
+                             config: GraphQueryAgentConfig, s3_uri: str,
+                             base_config: Dict[str, Any]) -> Dict[str, Any]:
+    """run_benchmark's path for the LLM + graph-query baseline: one setting, scored and
+    written like BYOKG's, and a check after the runs that the graph is unchanged."""
+    from benchmarks.utils.graph_query_agent import NEPTUNE_MCP_COMMAND, SYSTEM_PROMPT, GraphQueryAgent
+    from benchmarks.utils.mcp_stdio import McpStdioClient
+
+    spec = DATASETS[dataset]
+    neptune, manifest, counts, region_name = prepare_neptune_graph(
+        graph, dataset, data_sha256['graph'], data_dir, s3_uri, config, region)
+    # The no-KG answer comes from BYOKG's own engine, so both arms share that baseline.
+    engine, counter = build_engine(graph, model, region, False)
+    report = {'dataset': dataset, 'n_questions': len(questions), 'n_available': n_available,
+              'question_ids': [q.id for q in questions], 'paper_reference': spec.paper_reference,
+              'config': {**base_config, 'model': counter.model_name, 'graph_query_agent': True},
+              'settings': {}}
+    tag_dir = os.path.join(out, dataset, GRAPH_QUERY_TAG)
+    os.makedirs(tag_dir, exist_ok=True)
+    # One attempt per query: the server's boto3 client would otherwise resend a query
+    # that outruns its 60 s read timeout while the first copy keeps a graph worker busy.
+    env = {**os.environ, 'NEPTUNE_ENDPOINT': config.graph, 'AWS_REGION': region_name,
+           'AWS_DEFAULT_REGION': region_name, 'AWS_MAX_ATTEMPTS': '1', 'FASTMCP_LOG_LEVEL': 'ERROR'}
+    with McpStdioClient(NEPTUNE_MCP_COMMAND, env=env, stderr_path=os.path.join(tag_dir, 'mcp-server.log')) as tools:
+        # BYOKG's output cap and retries, so throttling or long answers don't favor one arm.
+        max_tokens, max_retries = counter.max_new_tokens, counter.max_retries  # BedrockGenerator's
+        agent = GraphQueryAgent(counter.usage, counter.model_name, tools,
+                                temporal_qualifiers=manifest['temporal_qualifiers'],
+                                max_calls=config.max_calls, max_result_chars=config.max_result_chars,
+                                max_tokens=max_tokens, max_retries=max_retries, on_slow_query=neptune.cancel)
+        report['provenance'] = provenance(counter, data_sha256=data_sha256, graph_query_agent={
+            'max_calls': config.max_calls, 'max_result_chars': config.max_result_chars,
+            'max_tokens': max_tokens, 'max_retries': max_retries,
+            'mcp_server': ' '.join(NEPTUNE_MCP_COMMAND), 'server_info': tools.server_info,
+            'system_prompt_sha256': hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
+            'export': {k: manifest[k] for k in ('graph_sha256', 'export_version', 'nodes', 'edges')}})
+        key = run_key(report['question_ids'], None, None, report['provenance'])
+        summaries = []
+        for r in range(1, runs + 1):
+            rel = os.path.join(dataset, GRAPH_QUERY_TAG, f'run{r}')
+            done = completed_run(os.path.join(out, rel), key) if resume else None
+            if done:
+                logger.info('%s: already complete with this configuration, reusing', rel)
+                summaries.append(done)
+                continue
+            summaries.append(run_once(
+                engine, counter, questions, schemas, hops, spec.metric, 0, os.path.join(out, rel), run_key=key,
+                question_runner=lambda q, schema, hop: run_agent_question(agent, engine, counter, q, schema, hop)))
+            if after_run:
+                after_run(os.path.join(out, rel), rel)
+    if neptune.counts() != counts:
+        raise RuntimeError(f'graph {config.graph_id} changed during the run ({neptune.counts()} != {counts})')
+    report['settings'][GRAPH_QUERY_TAG] = aggregate(summaries, spec.metric)
+    with open(os.path.join(out, dataset, 'aggregate.json'), 'w', encoding='utf-8') as f:
+        json.dump(report, f, indent=2)
     return report
 
 
@@ -929,6 +1105,11 @@ def run_byokg_kgqa_test(handler: IntegrationTestHandler, params: Dict[str, Any],
     validate_traversal_steps(config['traversal_steps'])
     retrieval = retrieval_from_env()
     answer_selection = answer_selection_from_env()
+    # The stack's own Neptune Analytics graph unless another one is named.
+    graph_query_agent = GraphQueryAgentConfig(
+        enabled=env_bool('BYOKG_GRAPH_QUERY_AGENT', False),
+        graph=env_string('BYOKG_NEPTUNE_GRAPH', None) or env_string('GRAPH_STORE', None),
+        max_calls=env_int('BYOKG_AGENT_MAX_CALLS', 15))
     fetch_dataset(s3_uri, dataset, data_dir)
     shared = {}
 
@@ -954,6 +1135,8 @@ def run_byokg_kgqa_test(handler: IntegrationTestHandler, params: Dict[str, Any],
         answer_selection=answer_selection,
         before_embeddings=fetch_embeddings,
         after_embeddings=publish_embeddings,
+        graph_query_agent=graph_query_agent,
+        neptune_s3_uri=s3_uri,
     )
     for tag, agg in report['settings'].items():
         handler.add_output(f"{tag}.{agg['metric']}", agg['mean'])
@@ -1056,6 +1239,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help='rerank and prune the context, then answer with the grounded prompt')
     p.add_argument('--context-max-lines', type=int, default=20,
                    help='context lines kept by answer selection, plus up to as many lines chained to them')
+    p.add_argument('--graph-query-agent', action='store_true',
+                   help='run the LLM + graph-query baseline (Neptune MCP server) instead of BYOKG; '
+                        'needs --neptune-graph and --s3-data')
+    p.add_argument('--neptune-graph', help='neptune-graph://<graph id> the baseline loads and queries')
+    p.add_argument('--agent-max-calls', type=int, default=15, help="the baseline's LLM calls per question")
     return p.parse_args(argv)
 
 
@@ -1081,7 +1269,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                   retrieval=retrieval, before_embeddings=fetch,
                   answer_selection=AnswerSelectionConfig(enabled=args.answer_selection,
                                                          max_lines=args.context_max_lines),
-                  traversal_steps=args.traversal_steps)
+                  traversal_steps=args.traversal_steps,
+                  graph_query_agent=GraphQueryAgentConfig(enabled=args.graph_query_agent,
+                                                          graph=args.neptune_graph,
+                                                          max_calls=args.agent_max_calls),
+                  neptune_s3_uri=args.s3_data)
     if args.s3_out:
         _aws('sync', args.out, args.s3_out)
     return 0
