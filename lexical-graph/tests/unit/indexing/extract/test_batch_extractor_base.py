@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import logging
 import os
+import signal
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import pytest
 from dataclasses import replace
 from unittest.mock import Mock, patch
@@ -563,9 +566,9 @@ class TestBatchesRunConcurrently:
         nodes = [TextNode(text=f'text {i}', id_=f'c{i}') for i in range(200)]
         return nodes, [nodes[:100], nodes[100:]]
 
-    def _process(self, tmp_path, submit, manifest_store=None):
+    def _process(self, tmp_path, submit, manifest_store=None, num_batches=2):
         extractor = self._extractor(tmp_path, manifest_store)
-        nodes, _ = self._two_batches()
+        nodes = [TextNode(text=f'text {i}', id_=f'c{i}') for i in range(100 * num_batches)]
 
         with (
             patch(f'{MODULE}.GraphRAGConfig'),
@@ -639,3 +642,106 @@ class TestBatchesRunConcurrently:
         succeeded = partition_id([n.node_id for n in self._two_batches()[1][1]], stage='topic')
         assert sorted(r.state for r in written) == sorted([SUBMITTED, SUBMITTED, COMPLETE])
         assert [r.partition_id for r in written if r.state == COMPLETE] == [succeeded]
+
+    @staticmethod
+    def _released_by_cancellation():
+        """An event set once the pool's queued batches are cancelled, and the patch that sets it."""
+        cancelled = threading.Event()
+        shutdown = ThreadPoolExecutor.shutdown
+
+        def shutdown_and_release(self, wait=True, *, cancel_futures=False):
+            # Cancel first, so no thread released here can pick up a queued batch.
+            if cancel_futures:
+                shutdown(self, wait=False, cancel_futures=True)
+                cancelled.set()
+            shutdown(self, wait=wait)
+
+        return cancelled, patch.object(ThreadPoolExecutor, 'shutdown', shutdown_and_release)
+
+    def test_an_interrupt_submits_no_queued_batch(self, tmp_path):
+        """Only the jobs already in flight may be submitted when an interrupt arrives."""
+        cancelled, patched_shutdown = self._released_by_cancellation()
+        both_submitted = threading.Barrier(2, timeout=5)
+        submitted = []
+        waits = []
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            batch = batch_suffix.split('-')[0]
+            submitted.append(batch)
+            if batch not in ('0', '1'):
+                return
+            if both_submitted.wait() == 0:
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+            waits.append(cancelled.wait(timeout=5))
+
+        with patched_shutdown, pytest.raises(KeyboardInterrupt):
+            self._process(tmp_path, submit, num_batches=6)
+
+        assert sorted(submitted) == ['0', '1']
+        assert waits == [True, True]
+
+    def test_an_interrupt_while_submitting_submits_no_queued_batch(self, tmp_path):
+        """An interrupt before every batch is queued must cancel the ones that are."""
+        cancelled, patched_shutdown = self._released_by_cancellation()
+        both_submitted = threading.Barrier(3, timeout=5)
+        submitted = []
+        waits = []
+        calls = []
+        executor_submit = ThreadPoolExecutor.submit
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            batch = batch_suffix.split('-')[0]
+            submitted.append(batch)
+            if batch not in ('0', '1'):
+                return
+            both_submitted.wait()
+            waits.append(cancelled.wait(timeout=5))
+
+        def interrupted_submit(self, *args, **kwargs):
+            calls.append(args)
+            if len(calls) == 4:
+                both_submitted.wait()
+                raise KeyboardInterrupt
+            return executor_submit(self, *args, **kwargs)
+
+        with (
+            patched_shutdown,
+            patch.object(ThreadPoolExecutor, 'submit', interrupted_submit),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            self._process(tmp_path, submit, num_batches=6)
+
+        assert sorted(submitted) == ['0', '1']
+        assert waits == [True, True]
+
+    def test_a_failure_cancels_the_queued_batches(self, tmp_path):
+        """A failed batch must stop the batches that have not started."""
+        cancelled, patched_shutdown = self._released_by_cancellation()
+        submitted = []
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            submitted.append(batch_suffix)
+            if batch_suffix.startswith('0-'):
+                raise RuntimeError('job failed')
+            cancelled.wait(timeout=5)
+
+        with patched_shutdown, pytest.raises(BatchJobError, match='job failed'):
+            self._process(tmp_path, submit, num_batches=6)
+
+        # The failed batch's thread can take one more before the failure is seen.
+        assert len(submitted) <= 3
+
+    def test_every_failed_batch_is_logged(self, tmp_path, caplog):
+        """The log must carry every batch's error, not only the one that is raised."""
+        both_submitted = threading.Barrier(2, timeout=5)
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            both_submitted.wait()
+            raise RuntimeError(f'job {batch_suffix.split("-")[0]} failed')
+
+        with caplog.at_level(logging.ERROR, logger=MODULE), pytest.raises(BatchJobError, match='job 0 failed'):
+            self._process(tmp_path, submit)
+
+        logged = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert any('job 0 failed' in m for m in logged)
+        assert any('job 1 failed' in m for m in logged)

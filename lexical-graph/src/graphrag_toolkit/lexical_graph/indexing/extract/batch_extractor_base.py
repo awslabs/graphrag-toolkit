@@ -375,7 +375,9 @@ class BatchExtractorBase(BaseExtractor):
 
         except Exception as e:
             batch_end = time.time()
-            raise BatchJobError(f'[{self.description} batch] Error processing batch {batch_index} ({int(batch_end-batch_start)} seconds): {str(e)}') from e 
+            message = f'[{self.description} batch] Error processing batch {batch_index} ({int(batch_end-batch_start)} seconds): {str(e)}'
+            logger.error(message)
+            raise BatchJobError(message) from e
     
     
     def _get_nodes_from_temp_dir(self, node_file_paths:List[str]):
@@ -450,15 +452,18 @@ class BatchExtractorBase(BaseExtractor):
             # 2 - Process batches concurrently
             with concurrent.futures.ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
 
-                futures = [
-                    executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
-                    for batch_index, node_batch in enumerate(node_file_path_batches)
-                ]
-                
-                executor.shutdown()
+                try:
+                    futures = [
+                        executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
+                        for batch_index, node_batch in enumerate(node_file_path_batches)
+                    ]
 
-                for future in futures:
-                    results_generators.append(future.result())
+                    for future in futures:
+                        results_generators.append(future.result())
+                except BaseException:
+                    # Leaving the with block waits for every queued batch unless it is cancelled.
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    raise
 
         final_node_file_paths = []
 
