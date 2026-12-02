@@ -62,6 +62,12 @@ graph_store = GraphStoreFactory.for_graph_store(
 )
 ```
 
+Use an `https://` endpoint whenever credentials are set. Basic credentials, URL
+credentials or an `Authorization` header sent to an `http://` endpoint on a host
+other than `localhost` or a loopback address log a warning. The graph store
+masks the `Authorization` header value and any URL password in `repr()` and
+`model_dump()`.
+
 ### Amazon Neptune IAM
 
 Install the optional botocore dependency:

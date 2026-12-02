@@ -1,13 +1,14 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import ipaddress
 import logging
 import time
 import uuid
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
-from llama_index.core.bridge.pydantic import Field, PrivateAttr, SecretStr
+from llama_index.core.bridge.pydantic import Field, PrivateAttr, SecretStr, field_serializer
 
 from graphrag_toolkit.lexical_graph.storage.graph import (
     GraphQueryOperation,
@@ -35,6 +36,58 @@ from graphrag_toolkit_contrib.lexical_graph.storage.graph.sparql.sparql_updates 
 )
 
 logger = logging.getLogger(__name__)
+
+_MASKED = '**********'
+
+
+def _is_authorization(name: str) -> bool:
+    return name.lower() == 'authorization'
+
+
+def has_authorization_header(headers: Dict[str, str]) -> bool:
+    return any(_is_authorization(name) for name in headers)
+
+
+def _url_has_credentials(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(url)
+    return parsed.username is not None or parsed.password is not None
+
+
+def _mask_authorization(headers: Dict[str, str]) -> Dict[str, str]:
+    return {name: _MASKED if _is_authorization(name) else value for name, value in headers.items()}
+
+
+def _mask_url_password(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return url
+    parsed = urlparse(url)
+    if parsed.password is None:
+        return url
+    hostport = parsed.netloc.rpartition('@')[2]
+    return urlunparse(parsed._replace(netloc=f'{parsed.username}:{_MASKED}@{hostport}'))
+
+
+_FIELD_MASKS = {
+    'headers': _mask_authorization,
+    'query_endpoint': _mask_url_password,
+    'update_endpoint': _mask_url_password,
+}
+
+
+def _plain_http_remote_host(endpoint: Optional[str]) -> Optional[str]:
+    """Return the host of an ``http`` endpoint that is not loopback, else ``None``."""
+    if not endpoint:
+        return None
+    parsed = urlparse(endpoint)
+    host = parsed.hostname
+    if parsed.scheme != 'http' or not host or host == 'localhost':
+        return None
+    try:
+        return None if ipaddress.ip_address(host).is_loopback else host
+    except ValueError:
+        return host
 
 
 class SPARQLDatabaseClient(GraphStore):
@@ -83,11 +136,11 @@ class SPARQLDatabaseClient(GraphStore):
             if parsed.scheme != 'https' or not parsed.hostname:
                 raise ValueError('Amazon Neptune IAM authentication requires an HTTPS endpoint')
             if (self.username is not None or self.password is not None
-                    or parsed.username is not None or parsed.password is not None):
+                    or _url_has_credentials(self.query_endpoint)):
                 raise ValueError(
                     'Amazon Neptune IAM authentication cannot be combined with Basic authentication'
                 )
-            if any(name.lower() == 'authorization' for name in self.headers):
+            if has_authorization_header(self.headers):
                 raise ValueError(
                     'Amazon Neptune IAM authentication cannot be combined with an Authorization header'
                 )
@@ -95,6 +148,29 @@ class SPARQLDatabaseClient(GraphStore):
                 raise ValueError(
                     'Amazon Neptune IAM uses one SPARQL endpoint for queries and updates'
                 )
+
+        endpoints = (self.query_endpoint, self.update_endpoint)
+        has_credentials = (
+            self.username is not None
+            or self.password is not None
+            or has_authorization_header(self.headers)
+            or any(_url_has_credentials(endpoint) for endpoint in endpoints)
+        )
+        hosts = {_plain_http_remote_host(endpoint) for endpoint in endpoints} - {None}
+        if has_credentials and hosts:
+            logger.warning(
+                'SPARQL credentials will be sent over plain HTTP; use an HTTPS endpoint '
+                '[hosts: %s]',
+                ', '.join(sorted(hosts)),
+            )
+
+    @field_serializer(*_FIELD_MASKS)
+    def _serialize_masked(self, value, info):
+        return _FIELD_MASKS[info.field_name](value)
+
+    def __repr_args__(self):
+        for name, value in super().__repr_args__():
+            yield name, _FIELD_MASKS[name](value) if name in _FIELD_MASKS else value
 
     def __getstate__(self):
         self._client = None

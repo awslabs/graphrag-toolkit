@@ -75,6 +75,12 @@ Use `headers={'Authorization': 'Bearer ...'}` for bearer-token endpoints. Avoid
 putting credentials directly in a URL when the URL may be logged by surrounding
 application code.
 
+Use an `https://` endpoint whenever credentials are set. Basic credentials, URL
+credentials or an `Authorization` header sent to an `http://` endpoint on a host
+other than `localhost` or a loopback address log a warning. The graph store
+masks the `Authorization` header value and any URL password in `repr()` and
+`model_dump()`.
+
 ## Amazon Neptune with IAM
 
 IAM authentication changes only the transport. The RDF model, operations, and

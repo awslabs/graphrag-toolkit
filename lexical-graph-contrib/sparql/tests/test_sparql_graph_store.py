@@ -230,3 +230,69 @@ def test_namespace_kwargs_thread_into_writes_and_reads():
         {'startId': 'e1', 'endIds': ['e2'], 'statementLimit': 3},
     )
     assert 'PREFIX gt: <https://example.test/schema#>' in fake.queries[0]
+
+
+def _plain_http_warnings(caplog):
+    return [r.getMessage() for r in caplog.records if 'plain HTTP' in r.getMessage()]
+
+
+@pytest.mark.parametrize('query_endpoint,kwargs', [
+    ('http://ex.test/query', {'username': 'u', 'password': 'pw-secret'}),
+    ('http://ex.test/query', {'headers': {'Authorization': 'Bearer pw-secret'}}),
+    ('http://ex.test/query', {'headers': {'authorization': 'Bearer pw-secret'}}),
+    ('http://u:pw-secret@ex.test/query', {}),
+    ('https://ex.test/query', {'update_endpoint': 'http://ex.test/update',
+                               'username': 'u', 'password': 'pw-secret'}),
+])
+def test_credentials_over_plain_http_log_a_warning_without_the_secret(caplog, query_endpoint, kwargs):
+    with caplog.at_level(logging.WARNING):
+        SPARQLDatabaseClient(query_endpoint=query_endpoint, **kwargs)
+    warnings = _plain_http_warnings(caplog)
+    assert len(warnings) == 1
+    assert 'pw-secret' not in warnings[0]
+
+
+@pytest.mark.parametrize('query_endpoint,kwargs', [
+    ('http://localhost:3030/ds/query', {'username': 'u', 'password': 'pw'}),
+    ('http://127.0.0.1:3030/ds/query', {'username': 'u', 'password': 'pw'}),
+    ('http://[::1]:3030/ds/query', {'headers': {'Authorization': 'Bearer t'}}),
+    ('https://ex.test/query', {'username': 'u', 'password': 'pw'}),
+    ('http://ex.test/query', {}),
+    ('http://ex.test/query', {'headers': {'Accept-Language': 'en'}}),
+])
+def test_no_plain_http_warning_for_loopback_https_or_no_credentials(caplog, query_endpoint, kwargs):
+    with caplog.at_level(logging.WARNING):
+        SPARQLDatabaseClient(query_endpoint=query_endpoint, **kwargs)
+    assert _plain_http_warnings(caplog) == []
+
+
+@pytest.mark.parametrize('header_name', ['Authorization', 'authorization'])
+def test_authorization_header_is_masked_in_repr_and_dumps(header_name):
+    store = _store(headers={header_name: 'Bearer tok-secret', 'X-Trace': 'abc'})
+
+    dumped = store.model_dump()
+    assert dumped['headers'] == {header_name: '**********', 'X-Trace': 'abc'}
+    for text in (repr(store), str(store), store.model_dump_json()):
+        assert 'tok-secret' not in text
+        assert 'abc' in text
+
+
+def test_masking_keeps_the_real_authorization_header_on_requests():
+    store = _store(headers={'Authorization': 'Bearer tok-secret'})
+    repr(store)
+    store.model_dump()
+
+    assert store.headers['Authorization'] == 'Bearer tok-secret'
+    assert store.client.store._headers['Authorization'] == 'Bearer tok-secret'
+
+
+@pytest.mark.parametrize('field', ['query_endpoint', 'update_endpoint'])
+def test_endpoint_url_password_is_masked_in_repr_and_dumps(field):
+    endpoints = {'query_endpoint': 'https://ex.test/query'}
+    endpoints[field] = 'https://svc:url-secret@ex.test/sparql'
+    store = SPARQLDatabaseClient(**endpoints)
+
+    assert store.model_dump()[field] == 'https://svc:**********@ex.test/sparql'
+    for text in (repr(store), str(store), store.model_dump_json()):
+        assert 'url-secret' not in text
+    assert getattr(store, field) == 'https://svc:url-secret@ex.test/sparql'
