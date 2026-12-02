@@ -4,7 +4,7 @@
 import logging
 import os
 import time
-import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import uuid
 import json
 import shutil
@@ -256,10 +256,8 @@ class BatchExtractorBase(BaseExtractor):
             if recorded is not None:
                 recovered = self._recover_partition(recorded, len(node_batch), s3_client, bedrock_client)
                 if recovered is not None:
-                    for (node_id, text) in recovered:
-                        yield (node_id, text)
                     self.manifest_store.write(replace(recorded, state=COMPLETE), s3_client)
-                    return
+                    return recovered
 
             attempt = recorded.attempt + 1 if recorded is not None else 1
 
@@ -357,13 +355,10 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch outputs] Batch output files ready [files: {output_file_stats}]')
 
             # 4 - Once complete, process batch output
-            described = 0
-            for (node_id, text) in process_batch_output_sync(output_dir, input_filename, self.llm):
-                described += 1
-                yield (node_id, text)
+            results = list(process_batch_output_sync(output_dir, input_filename, self.llm))
 
             # Left as submitted when the output is short, so a restart redoes it.
-            if partition and self._describes_every_node(described, len(node_batch), partition, submitted.get('job_name')):
+            if partition and self._describes_every_node(len(results), len(node_batch), partition, submitted.get('job_name')):
                 self.manifest_store.write(record(COMPLETE), s3_client)
 
             batch_end = time.time()
@@ -376,9 +371,13 @@ class BatchExtractorBase(BaseExtractor):
                 logger.debug(f'[{self.description} batch] Deleting batch directory: {root_dir}' )
                 shutil.rmtree(root_dir, onerror=log_delete_error)
 
+            return results
+
         except Exception as e:
             batch_end = time.time()
-            raise BatchJobError(f'[{self.description} batch] Error processing batch {batch_index} ({int(batch_end-batch_start)} seconds): {str(e)}') from e 
+            message = f'[{self.description} batch] Error processing batch {batch_index} ({int(batch_end-batch_start)} seconds): {str(e)}'
+            logger.error(message)
+            raise BatchJobError(message) from e
     
     
     def _get_nodes_from_temp_dir(self, node_file_paths:List[str]):
@@ -451,17 +450,23 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch] Split nodes into batches [num_batches: {len(node_file_path_batches)}, sizes: {[len(b) for b in node_file_path_batches]}]')
 
             # 2 - Process batches concurrently
-            with concurrent.futures.ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
+            with ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
 
-                futures = [
-                    executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
-                    for batch_index, node_batch in enumerate(node_file_path_batches)
-                ]
-                
-                executor.shutdown()
+                try:
+                    futures = [
+                        executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
+                        for batch_index, node_batch in enumerate(node_file_path_batches)
+                    ]
 
-                for future in futures:
-                    results_generators.append(future.result())
+                    # Raises the first failure as it happens, not in submission order.
+                    for future in as_completed(futures):
+                        future.result()
+
+                    results_generators.extend(future.result() for future in futures)
+                except BaseException:
+                    # Leaving the with block waits for every queued batch unless it is cancelled.
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    raise
 
         final_node_file_paths = []
 
