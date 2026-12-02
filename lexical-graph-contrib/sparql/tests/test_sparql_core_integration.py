@@ -66,7 +66,7 @@ def statements(graph_store, **parameters):
 def test_current_builders_and_chunk_search_roundtrip(graph_store):
     build_topic(graph_store)
     retriever = ChunkBasedSearch(graph_store, VectorStore())
-    assert set(retriever.chunk_based_graph_search('c1')) == {'s1', 's2'}
+    assert set(retriever.chunk_based_graph_search(['c1'])) == {'s1', 's2'}
     assert InGraphChunkStore(graph_store).get_batch(['c1', 'c2']) == {
         'c1': 'Chunk 1', 'c2': 'Chunk 2',
     }

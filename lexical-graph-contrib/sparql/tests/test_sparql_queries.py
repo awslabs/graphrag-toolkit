@@ -188,6 +188,19 @@ def test_search_operations_return_statement_ids(operation, parameters, query_fra
     assert query_fragment in client.queries[0]
 
 
+@pytest.mark.parametrize(('operation', 'parameters'), [
+    (GraphQueryOperation.SEARCH_BY_CHUNK, {'chunkIds': ['chunk-1', 'chunk-2'], 'statementLimit': 3}),
+    (GraphQueryOperation.SEARCH_BY_CHUNK, {'nodeIds': ['chunk-1', 'chunk-2'], 'statementLimit': 3}),
+    (GraphQueryOperation.SEARCH_BY_TOPIC, {'nodeIds': ['topic-1', 'topic-2'], 'statementLimit': 3}),
+])
+def test_search_by_several_nodes_limits_each_node_and_dedups(operation, parameters):
+    client = FakeClient()
+    assert run_query(operation, client, parameters) == [{'l': 'stmt-1'}]
+    assert len(client.queries) == 2
+    assert all('LIMIT 3' in query for query in client.queries)
+    assert '-1"' in client.queries[0] and '-2"' in client.queries[1]
+
+
 def test_keyword_lookup_uses_explicit_match_modes():
     exact = FakeClient()
     prefix = FakeClient()

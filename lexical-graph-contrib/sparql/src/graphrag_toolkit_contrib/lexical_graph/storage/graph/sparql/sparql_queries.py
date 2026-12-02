@@ -301,25 +301,48 @@ SELECT ?chunkId ?content WHERE {{
     ]
 
 
+def _node_ids(parameters, *single_id_names) -> List[str]:
+    """Returns the ids of a search-by-node operation, sent as a `chunkIds` or
+    `nodeIds` list, or as one id under any of `single_id_names`."""
+    node_ids = parameters.get('chunkIds') or parameters.get('nodeIds')
+    if node_ids:
+        return list(node_ids)
+    for name in single_id_names:
+        if parameters.get(name):
+            return [parameters[name]]
+    return []
+
+
+def _distinct_statement_ids(rows_per_node) -> List[Dict[str, Any]]:
+    statement_ids = dict.fromkeys(row['l'] for rows in rows_per_node for row in rows)
+    return [{'l': statement_id} for statement_id in statement_ids]
+
+
 def _chunk_based_graph_search(client,
                               parameters,
                               namespace: NamespaceConfig) -> List[Dict[str, Any]]:
-    return _statement_ids_for_chunk_id(
-        client,
-        parameters.get('chunkId') or parameters.get('nodeId'),
-        _positive_int(parameters.get('statementLimit'), 100, 'statementLimit'),
-        namespace,
+    limit = _positive_int(parameters.get('statementLimit'), 100, 'statementLimit')
+    return _distinct_statement_ids(
+        _statement_ids_for_chunk_id(client, chunk_id, limit, namespace)
+        for chunk_id in _node_ids(parameters, 'chunkId', 'nodeId')
     )
 
 
 def _topic_based_entity_network_search(client,
                                        parameters,
                                        namespace: NamespaceConfig) -> List[Dict[str, Any]]:
-    topic_id = parameters.get('nodeId')
-    if not topic_id:
-        return []
-    lg = namespace.prefix_ref
     limit = _positive_int(parameters.get('statementLimit'), 100, 'statementLimit')
+    return _distinct_statement_ids(
+        _statement_ids_for_topic_id(client, topic_id, limit, namespace)
+        for topic_id in _node_ids(parameters, 'nodeId')
+    )
+
+
+def _statement_ids_for_topic_id(client,
+                                topic_id,
+                                limit: int,
+                                namespace: NamespaceConfig) -> List[Dict[str, Any]]:
+    lg = namespace.prefix_ref
     sparql = f'''{namespace.sparql_prefixes()}
 SELECT DISTINCT ?l WHERE {{
   ?topic a {lg}Topic ;

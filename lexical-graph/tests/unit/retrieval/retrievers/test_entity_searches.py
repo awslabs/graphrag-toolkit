@@ -25,6 +25,7 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.entity_context_search i
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.entity_network_search import (
     EntityNetworkSearch,
 )
+from graphrag_toolkit.lexical_graph.storage.graph import GraphQueryOperation
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 from graphrag_toolkit.lexical_graph.storage.graph.graph_store import NodeId
 from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import (
@@ -127,19 +128,35 @@ class TestEntityNetworkSearch:
         retriever = EntityNetworkSearch(graph_store, vector_store)
         assert retriever.index_name == 'chunk'
 
-    def test_graph_search_topic_returns_statement_ids(self):
+    def test_graph_search_topic_sends_all_topic_ids_in_one_query(self):
         graph_store, vector_store = _stores()
         graph_store.execute_query.return_value = [{'l': 's1'}]
-        retriever = EntityNetworkSearch(graph_store, vector_store)
-        assert retriever._graph_search('t1') == ['s1']
+        retriever = EntityNetworkSearch(graph_store, vector_store, intermediate_limit=7)
+        assert retriever._graph_search(['t1', 't2']) == ['s1']
+        assert graph_store.execute_query.call_count == 1
+        cypher, parameters = graph_store.execute_query.call_args.args
+        assert parameters == {'nodeIds': ['t1', 't2'], 'statementLimit': 7}
+        assert graph_store.execute_query.call_args.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_TOPIC
+        assert '(t:`__Topic__`)' in cypher
+        assert 'WITH t, collect(DISTINCT l.statementId)[..$statementLimit]' in cypher
 
-    def test_graph_search_chunk_runs_chunk_cypher(self):
+    def test_graph_search_chunk_sends_all_chunk_ids_in_one_query(self):
         graph_store, vector_store = _stores(use_chunk_index=True)
         graph_store.execute_query.return_value = [{'l': 's1'}]
+        retriever = EntityNetworkSearch(graph_store, vector_store, intermediate_limit=7)
+        assert retriever._graph_search(['c1', 'c2']) == ['s1']
+        assert graph_store.execute_query.call_count == 1
+        cypher, parameters = graph_store.execute_query.call_args.args
+        assert parameters == {'nodeIds': ['c1', 'c2'], 'statementLimit': 7}
+        assert graph_store.execute_query.call_args.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_CHUNK
+        assert '(c:`__Chunk__`)' in cypher
+        assert 'WITH c, collect(DISTINCT l.statementId)[..$statementLimit]' in cypher
+
+    def test_graph_search_skips_query_without_node_ids(self):
+        graph_store, vector_store = _stores()
         retriever = EntityNetworkSearch(graph_store, vector_store)
-        retriever._graph_search('c1')
-        cypher, _ = graph_store.execute_query.call_args.args
-        assert 'chunk' in cypher.lower()
+        assert retriever._graph_search([]) == []
+        graph_store.execute_query.assert_not_called()
 
     def test_get_node_ids_extracts_from_diverse(self):
         graph_store, vector_store = _stores()
@@ -159,13 +176,14 @@ class TestEntityNetworkSearch:
             result = retriever.get_start_node_ids(QueryBundle('q'))
         assert result == ['t1']
 
-    def test_do_graph_search_aggregates_then_dedups(self):
+    def test_do_graph_search_dedups_statement_ids(self):
         graph_store, vector_store = _stores()
         retriever = EntityNetworkSearch(graph_store, vector_store, num_workers=2)
         with patch.object(retriever, '_graph_search') as gs, \
              patch.object(retriever, 'get_statements_by_topic_and_source', return_value=[]) as gsts:
-            gs.side_effect = [['s1', 's2'], ['s2', 's3']]
+            gs.return_value = ['s1', 's2', 's2', 's3']
             retriever.do_graph_search(QueryBundle('q'), ['t1', 't2'])
+        gs.assert_called_once_with(['t1', 't2'])
         passed = gsts.call_args.args[0]
         assert sorted(passed) == ['s1', 's2', 's3']
 

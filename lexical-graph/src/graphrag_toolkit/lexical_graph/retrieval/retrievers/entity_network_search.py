@@ -59,25 +59,39 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
             **kwargs
         )
 
-    def _graph_search(self, node_id):
+    def _graph_search(self, node_ids:List[str]) -> List[str]:
+        """
+        Returns the ids of the statements that belong to the given topics, or that are
+        mentioned in the given chunks, using one graph query for all the nodes. Each
+        node contributes at most `intermediate_limit` statements.
+        """
+
+        if not node_ids:
+            return []
+
+        statement_id = self.graph_store.node_id("l.statementId")
 
         if self.index_name == 'topic':
             operation = GraphQueryOperation.SEARCH_BY_TOPIC
             cypher = f'''// topic-based entity network search                                  
             MATCH (l)-[:`__BELONGS_TO__`]->(t:`__Topic__`)
-            WHERE {self.graph_store.node_id("t.topicId")} = $nodeId
-            RETURN DISTINCT {self.graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit
+            WHERE {self.graph_store.node_id("t.topicId")} IN $nodeIds
+            WITH t, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
+            UNWIND statementIds AS l
+            RETURN DISTINCT l
             '''
         else:
             operation = GraphQueryOperation.SEARCH_BY_CHUNK
             cypher = f'''// chunk-based entity network search                                  
             MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
-            WHERE {self.graph_store.node_id("c.chunkId")} = $nodeId
-            RETURN DISTINCT {self.graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit
+            WHERE {self.graph_store.node_id("c.chunkId")} IN $nodeIds
+            WITH c, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
+            UNWIND statementIds AS l
+            RETURN DISTINCT l
             '''
 
         properties = {
-            'nodeId': node_id,
+            'nodeIds': node_ids,
             'statementLimit': self.args.intermediate_limit
         }
 
@@ -139,20 +153,7 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
 
         start = time.time()
         
-        statement_ids = []
-        
-        with concurrent.futures.ThreadPoolExecutor(max_workers=self.args.num_workers) as executor:
-
-            futures = [
-                executor.submit(self._graph_search, node_id)
-                for node_id in start_node_ids
-            ]
-            
-            executor.shutdown()
-
-            for future in futures:
-                for result in future.result():
-                    statement_ids.append(result)
+        statement_ids = self._graph_search(start_node_ids)
 
         search_results = self.get_statements_by_topic_and_source(list(set(statement_ids)))
 
