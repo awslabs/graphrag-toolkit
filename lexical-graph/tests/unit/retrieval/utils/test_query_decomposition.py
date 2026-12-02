@@ -3,8 +3,10 @@
 
 """Tests for retrieval/utils/query_decomposition."""
 
+import logging
 from unittest.mock import MagicMock
 
+import pytest
 from llama_index.core.schema import QueryBundle
 
 from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
@@ -14,7 +16,7 @@ from graphrag_toolkit.lexical_graph.retrieval.utils.query_decomposition import (
 )
 
 
-def _decomposer(llm_response):
+def _decomposer(llm_response, max_subqueries=2):
     args = ProcessorArgs(no_cache=True)
     llm = MagicMock()
     llm.predict.return_value = llm_response
@@ -23,7 +25,7 @@ def _decomposer(llm_response):
     from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCache
     llm_cache = MagicMock(spec=LLMCache)
     llm_cache.predict = llm.predict
-    return QueryDecomposition(args=args, llm=llm_cache), llm
+    return QueryDecomposition(args=args, llm=llm_cache, max_subqueries=max_subqueries), llm
 
 
 class TestDecomposeQuery:
@@ -64,3 +66,75 @@ class TestDecomposeQuery:
     def test_is_multipart_question_false_when_response_starts_with_yes(self):
         decomposer, llm = _decomposer('Yes, single question')
         assert decomposer._is_multipart_question('q') is False
+
+    def test_over_limit_reply_returns_max_subqueries_bundles(self):
+        """A multipart question whose reply exceeds the limit must yield exactly max_subqueries bundles."""
+        long_q = ' '.join(['word'] * (SINGLE_QUESTION_THRESHOLD + 1))
+        decomposer, llm = _decomposer('no, multipart', max_subqueries=2)
+        llm.predict.side_effect = [
+            'no, multipart',
+            'one\ntwo\nthree\nfour\nfive',
+        ]
+        result = decomposer.decompose_query(QueryBundle(long_q))
+        assert [r.query_str for r in result] == ['one', 'two']
+
+    def test_empty_reply_falls_back_to_original_query(self):
+        """An extraction reply with no non-blank lines must fall back to the original query bundle."""
+        long_q = ' '.join(['word'] * (SINGLE_QUESTION_THRESHOLD + 1))
+        query_bundle = QueryBundle(long_q)
+        decomposer, llm = _decomposer('no, multipart')
+        llm.predict.side_effect = ['no, multipart', '  \n\n']
+        result = decomposer.decompose_query(query_bundle)
+        assert result == [query_bundle]
+
+
+class TestExtractSubqueries:
+    def test_extra_subqueries_are_dropped_with_one_warning(self, caplog):
+        """Extra subqueries must be dropped with one warning naming how many were dropped."""
+        decomposer, _ = _decomposer('a\nb\nc\nd', max_subqueries=2)
+        with caplog.at_level(logging.WARNING):
+            result = decomposer._extract_subqueries('q')
+        assert [r.query_str for r in result] == ['a', 'b']
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert 'Dropping 2 of 4' in warnings[0].getMessage()
+
+    def test_subqueries_at_limit_are_kept_without_warning(self, caplog):
+        """A reply within the limit must be returned in full with no warning."""
+        decomposer, _ = _decomposer('a\nb', max_subqueries=2)
+        with caplog.at_level(logging.WARNING):
+            result = decomposer._extract_subqueries('q')
+        assert [r.query_str for r in result] == ['a', 'b']
+        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+
+    def test_whitespace_only_lines_do_not_count(self):
+        """Whitespace-only lines must not become subqueries, and surrounding whitespace must be stripped."""
+        decomposer, _ = _decomposer('  \n  first  \n\t\n second\n', max_subqueries=2)
+        result = decomposer._extract_subqueries('q')
+        assert [r.query_str for r in result] == ['first', 'second']
+
+    def test_all_blank_reply_returns_no_subqueries(self):
+        """A reply of only blank lines must produce no subqueries."""
+        decomposer, _ = _decomposer(' \n\t\n')
+        assert decomposer._extract_subqueries('q') == []
+
+
+class TestMaxSubqueriesValidation:
+    def _build(self, max_subqueries):
+        from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCache
+        return QueryDecomposition(
+            args=ProcessorArgs(no_cache=True),
+            llm=MagicMock(spec=LLMCache),
+            max_subqueries=max_subqueries,
+        )
+
+    @pytest.mark.parametrize('value', [0, -1, 1.5, '2', None, True])
+    def test_invalid_max_subqueries_raises(self, value):
+        """max_subqueries must be an int of at least 1, and the error must name the value."""
+        with pytest.raises(ValueError) as exc_info:
+            self._build(value)
+        assert repr(value) in str(exc_info.value)
+
+    def test_valid_max_subqueries_is_accepted(self):
+        """An int of at least 1 must be accepted."""
+        assert self._build(1).max_subqueries == 1
