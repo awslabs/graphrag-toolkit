@@ -4,7 +4,7 @@
 import logging
 import os
 import time
-import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import uuid
 import json
 import shutil
@@ -450,7 +450,7 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch] Split nodes into batches [num_batches: {len(node_file_path_batches)}, sizes: {[len(b) for b in node_file_path_batches]}]')
 
             # 2 - Process batches concurrently
-            with concurrent.futures.ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
+            with ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
 
                 try:
                     futures = [
@@ -458,8 +458,11 @@ class BatchExtractorBase(BaseExtractor):
                         for batch_index, node_batch in enumerate(node_file_path_batches)
                     ]
 
-                    for future in futures:
-                        results_generators.append(future.result())
+                    # Raises the first failure as it happens, not in submission order.
+                    for future in as_completed(futures):
+                        future.result()
+
+                    results_generators.extend(future.result() for future in futures)
                 except BaseException:
                     # Leaving the with block waits for every queued batch unless it is cancelled.
                     executor.shutdown(wait=False, cancel_futures=True)

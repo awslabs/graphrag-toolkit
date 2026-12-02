@@ -4,8 +4,8 @@
 import json
 import logging
 import os
-import signal
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 import pytest
 from dataclasses import replace
@@ -562,21 +562,25 @@ class TestBatchesRunConcurrently:
         )
 
     @staticmethod
-    def _two_batches():
-        nodes = [TextNode(text=f'text {i}', id_=f'c{i}') for i in range(200)]
-        return nodes, [nodes[:100], nodes[100:]]
+    def _nodes(num_batches=2):
+        return [TextNode(text=f'text {i}', id_=f'c{i}') for i in range(100 * num_batches)]
+
+    @staticmethod
+    def _partition(nodes):
+        return partition_id([n.node_id for n in nodes], stage='topic')
+
+    @staticmethod
+    def _batch(batch_suffix):
+        return batch_suffix.split('-')[0]
 
     def _process(self, tmp_path, submit, manifest_store=None, num_batches=2):
-        extractor = self._extractor(tmp_path, manifest_store)
-        nodes = [TextNode(text=f'text {i}', id_=f'c{i}') for i in range(100 * num_batches)]
-
         with (
             patch(f'{MODULE}.GraphRAGConfig'),
             patch(f'{MODULE}.create_and_run_batch_job', side_effect=submit) as create,
             patch(f'{MODULE}.download_output_files'),
             patch(f'{MODULE}.process_batch_output_sync', side_effect=self._echo_inputs),
         ):
-            return list(extractor._process_nodes(nodes)), create
+            return list(self._extractor(tmp_path, manifest_store)._process_nodes(self._nodes(num_batches))), create
 
     @staticmethod
     def _echo_inputs(output_dir, input_filename, llm):
@@ -603,10 +607,10 @@ class TestBatchesRunConcurrently:
         bedrock_client = Mock()
         bedrock_client.get_model_invocation_job.return_value = {'status': 'Completed'}
 
-        nodes, batches = self._two_batches()
+        nodes = self._nodes()
         outputs = {
-            partition_id([n.node_id for n in batch], stage='topic'): [(n.node_id, 'extracted') for n in batch]
-            for batch in batches
+            self._partition(batch): [(n.node_id, 'extracted') for n in batch]
+            for batch in (nodes[:100], nodes[100:])
         }
 
         with (
@@ -632,104 +636,98 @@ class TestBatchesRunConcurrently:
         def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
             kwargs['on_submitted'](f'arn:{batch_suffix}', kwargs['job_name'])
             both_submitted.wait()
-            if batch_suffix.startswith('0-'):
+            if self._batch(batch_suffix) == '0':
                 raise RuntimeError('job failed')
 
         with pytest.raises(BatchJobError, match='job failed'):
             self._process(tmp_path, submit, store)
 
         written = [r.args[0] for r in store.write.call_args_list]
-        succeeded = partition_id([n.node_id for n in self._two_batches()[1][1]], stage='topic')
         assert sorted(r.state for r in written) == sorted([SUBMITTED, SUBMITTED, COMPLETE])
-        assert [r.partition_id for r in written if r.state == COMPLETE] == [succeeded]
+        assert [r.partition_id for r in written if r.state == COMPLETE] == [self._partition(self._nodes()[100:])]
 
     @staticmethod
-    def _released_by_cancellation():
-        """An event set once the pool's queued batches are cancelled, and the patch that sets it."""
-        cancelled = threading.Event()
-        shutdown = ThreadPoolExecutor.shutdown
+    def _recording_executor(interrupt_at_submit=None, before_interrupt=None):
+        """
+        A pool that keeps its futures, and an event set once none of them waits in the queue.
+        Batches 0 and 1 run first, so the futures after them are the queued ones. The event
+        is also set after five seconds, so a pool that never cancels lets them run.
+        """
+        futures = []
+        released = threading.Event()
 
-        def shutdown_and_release(self, wait=True, *, cancel_futures=False):
-            # Cancel first, so no thread released here can pick up a queued batch.
-            if cancel_futures:
-                shutdown(self, wait=False, cancel_futures=True)
-                cancelled.set()
-            shutdown(self, wait=wait)
+        def release_once_queue_empty():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not all(f.running() or f.done() for f in futures[2:]):
+                time.sleep(0.01)
+            released.set()
 
-        return cancelled, patch.object(ThreadPoolExecutor, 'shutdown', shutdown_and_release)
+        class RecordingExecutor(ThreadPoolExecutor):
+            def submit(self, *args, **kwargs):
+                if len(futures) == interrupt_at_submit:
+                    before_interrupt()
+                    raise KeyboardInterrupt
+                futures.append(super().submit(*args, **kwargs))
+                if len(futures) == 3:
+                    threading.Thread(target=release_once_queue_empty, daemon=True).start()
+                return futures[-1]
+
+        return released, patch(f'{MODULE}.ThreadPoolExecutor', RecordingExecutor)
+
+    def _blocking_submit(self, released, submitted, waits, both_submitted=None, failing=None):
+        """Every batch but the failing one stays in flight until released."""
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            batch = self._batch(batch_suffix)
+            submitted.append(batch)
+            if batch == failing:
+                raise RuntimeError('job failed')
+            if both_submitted is not None and batch in ('0', '1'):
+                both_submitted.wait()
+            waits.append(released.wait(timeout=10))
+
+        return submit
 
     def test_an_interrupt_submits_no_queued_batch(self, tmp_path):
         """Only the jobs already in flight may be submitted when an interrupt arrives."""
-        cancelled, patched_shutdown = self._released_by_cancellation()
-        both_submitted = threading.Barrier(2, timeout=5)
-        submitted = []
-        waits = []
+        released, recording_executor = self._recording_executor()
+        both_submitted = threading.Barrier(3, timeout=5)
+        submitted, waits = [], []
 
-        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
-            batch = batch_suffix.split('-')[0]
-            submitted.append(batch)
-            if batch not in ('0', '1'):
-                return
-            if both_submitted.wait() == 0:
-                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
-            waits.append(cancelled.wait(timeout=5))
+        def interrupted_as_completed(futures):
+            both_submitted.wait()
+            raise KeyboardInterrupt
 
-        with patched_shutdown, pytest.raises(KeyboardInterrupt):
-            self._process(tmp_path, submit, num_batches=6)
+        with recording_executor, patch(f'{MODULE}.as_completed', interrupted_as_completed), pytest.raises(KeyboardInterrupt):
+            self._process(tmp_path, self._blocking_submit(released, submitted, waits, both_submitted), num_batches=6)
 
         assert sorted(submitted) == ['0', '1']
         assert waits == [True, True]
 
     def test_an_interrupt_while_submitting_submits_no_queued_batch(self, tmp_path):
         """An interrupt before every batch is queued must cancel the ones that are."""
-        cancelled, patched_shutdown = self._released_by_cancellation()
         both_submitted = threading.Barrier(3, timeout=5)
-        submitted = []
-        waits = []
-        calls = []
-        executor_submit = ThreadPoolExecutor.submit
+        released, recording_executor = self._recording_executor(
+            interrupt_at_submit=3, before_interrupt=both_submitted.wait
+        )
+        submitted, waits = [], []
 
-        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
-            batch = batch_suffix.split('-')[0]
-            submitted.append(batch)
-            if batch not in ('0', '1'):
-                return
-            both_submitted.wait()
-            waits.append(cancelled.wait(timeout=5))
-
-        def interrupted_submit(self, *args, **kwargs):
-            calls.append(args)
-            if len(calls) == 4:
-                both_submitted.wait()
-                raise KeyboardInterrupt
-            return executor_submit(self, *args, **kwargs)
-
-        with (
-            patched_shutdown,
-            patch.object(ThreadPoolExecutor, 'submit', interrupted_submit),
-            pytest.raises(KeyboardInterrupt),
-        ):
-            self._process(tmp_path, submit, num_batches=6)
+        with recording_executor, pytest.raises(KeyboardInterrupt):
+            self._process(tmp_path, self._blocking_submit(released, submitted, waits, both_submitted), num_batches=6)
 
         assert sorted(submitted) == ['0', '1']
         assert waits == [True, True]
 
-    def test_a_failure_cancels_the_queued_batches(self, tmp_path):
-        """A failed batch must stop the batches that have not started."""
-        cancelled, patched_shutdown = self._released_by_cancellation()
-        submitted = []
+    def test_a_failure_cancels_the_queued_batches_while_an_earlier_one_runs(self, tmp_path):
+        """A failed batch must stop the queued batches without waiting for the batches before it."""
+        released, recording_executor = self._recording_executor()
+        submitted, waits = [], []
 
-        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
-            submitted.append(batch_suffix)
-            if batch_suffix.startswith('0-'):
-                raise RuntimeError('job failed')
-            cancelled.wait(timeout=5)
+        with recording_executor, pytest.raises(BatchJobError, match='job failed'):
+            self._process(tmp_path, self._blocking_submit(released, submitted, waits, failing='1'), num_batches=6)
 
-        with patched_shutdown, pytest.raises(BatchJobError, match='job failed'):
-            self._process(tmp_path, submit, num_batches=6)
-
-        # The failed batch's thread can take one more before the failure is seen.
+        # The failed batch's thread can start one more before the failure is seen.
         assert len(submitted) <= 3
+        assert all(waits)
 
     def test_every_failed_batch_is_logged(self, tmp_path, caplog):
         """The log must carry every batch's error, not only the one that is raised."""
@@ -737,9 +735,9 @@ class TestBatchesRunConcurrently:
 
         def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
             both_submitted.wait()
-            raise RuntimeError(f'job {batch_suffix.split("-")[0]} failed')
+            raise RuntimeError(f'job {self._batch(batch_suffix)} failed')
 
-        with caplog.at_level(logging.ERROR, logger=MODULE), pytest.raises(BatchJobError, match='job 0 failed'):
+        with caplog.at_level(logging.ERROR, logger=MODULE), pytest.raises(BatchJobError):
             self._process(tmp_path, submit)
 
         logged = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
