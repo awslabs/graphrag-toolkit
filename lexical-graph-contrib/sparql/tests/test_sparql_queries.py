@@ -46,6 +46,12 @@ class FakeClient:
                 'topicValue': 'People',
                 'sourceId': 'source-1',
             }]
+        if 'SELECT DISTINCT ?nodeId ?l' in sparql:
+            return [
+                {'nodeId': 'node-1', 'l': 'stmt-1'},
+                {'nodeId': 'node-1', 'l': 'stmt-2'},
+                {'nodeId': 'node-2', 'l': 'stmt-2'},
+            ]
         if 'SELECT DISTINCT ?l' in sparql:
             return [{'l': 'stmt-1'}]
         if 'SELECT ?chunkId ?content' in sparql:
@@ -188,18 +194,35 @@ def test_search_operations_return_statement_ids(operation, parameters, query_fra
     assert query_fragment in client.queries[0]
 
 
-@pytest.mark.parametrize(('operation', 'parameters'), [
-    (GraphQueryOperation.SEARCH_BY_CHUNK, {'chunkIds': ['chunk-1', 'chunk-2'], 'statementLimit': 3}),
-    (GraphQueryOperation.SEARCH_BY_CHUNK, {'nodeIds': ['chunk-1', 'chunk-2'], 'statementLimit': 3}),
-    (GraphQueryOperation.SEARCH_BY_TOPIC, {'nodeIds': ['topic-1', 'topic-2'], 'statementLimit': 3}),
-])
-def test_search_by_several_nodes_limits_each_node_and_dedups(operation, parameters):
-    client = FakeClient()
-    assert run_query(operation, client, parameters) == [{'l': 'stmt-1'}]
-    assert len(client.queries) == 2
-    assert all('LIMIT 3' in query for query in client.queries)
-    assert '-1"' in client.queries[0] and '-2"' in client.queries[1]
 
+@pytest.mark.parametrize(('operation', 'parameters', 'query_fragment'), [
+    (GraphQueryOperation.SEARCH_BY_CHUNKS,
+     {'chunkIds': ['node-1', 'node-2'], 'statementLimit': 1},
+     'lg:topicMentionedIn ?chunk'),
+    (GraphQueryOperation.SEARCH_BY_CHUNKS,
+     {'nodeIds': ['node-1', 'node-2'], 'statementLimit': 1},
+     'lg:topicMentionedIn ?chunk'),
+    (GraphQueryOperation.SEARCH_BY_TOPICS,
+     {'nodeIds': ['node-1', 'node-2'], 'statementLimit': 1},
+     'lg:belongsTo ?topic'),
+])
+def test_search_by_several_nodes_sends_one_query_and_limits_each_node(operation, parameters, query_fragment):
+    """The statement limit must apply to each start node, and the ids must go in one query."""
+    client = FakeClient()
+    assert run_query(operation, client, parameters) == [
+        {'nodeId': 'node-1', 'l': 'stmt-1'},
+        {'nodeId': 'node-2', 'l': 'stmt-2'},
+    ]
+    assert len(client.queries) == 1
+    assert 'VALUES ?nodeId { "node-1" "node-2" }' in client.queries[0]
+    assert query_fragment in client.queries[0]
+
+
+@pytest.mark.parametrize('operation', [GraphQueryOperation.SEARCH_BY_CHUNKS, GraphQueryOperation.SEARCH_BY_TOPICS])
+def test_search_by_several_nodes_skips_query_without_ids(operation):
+    client = FakeClient()
+    assert run_query(operation, client, {'nodeIds': [], 'statementLimit': 1}) == []
+    assert client.queries == []
 
 def test_keyword_lookup_uses_explicit_match_modes():
     exact = FakeClient()

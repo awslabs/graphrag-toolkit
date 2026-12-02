@@ -63,7 +63,8 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
         """
         Returns the ids of the statements that belong to the given topics, or that are
         mentioned in the given chunks, using one graph query for all the nodes. Each
-        node contributes at most `intermediate_limit` statements.
+        node contributes at most `intermediate_limit` statements. Each row of the
+        query result holds the start node id as `nodeId` and a statement id as `l`.
         """
 
         if not node_ids:
@@ -72,22 +73,22 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
         statement_id = self.graph_store.node_id("l.statementId")
 
         if self.index_name == 'topic':
-            operation = GraphQueryOperation.SEARCH_BY_TOPIC
+            operation = GraphQueryOperation.SEARCH_BY_TOPICS
             cypher = f'''// topic-based entity network search                                  
             MATCH (l)-[:`__BELONGS_TO__`]->(t:`__Topic__`)
             WHERE {self.graph_store.node_id("t.topicId")} IN $nodeIds
             WITH t, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
             UNWIND statementIds AS l
-            RETURN DISTINCT l
+            RETURN {self.graph_store.node_id("t.topicId")} AS nodeId, l
             '''
         else:
-            operation = GraphQueryOperation.SEARCH_BY_CHUNK
+            operation = GraphQueryOperation.SEARCH_BY_CHUNKS
             cypher = f'''// chunk-based entity network search                                  
             MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
             WHERE {self.graph_store.node_id("c.chunkId")} IN $nodeIds
             WITH c, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
             UNWIND statementIds AS l
-            RETURN DISTINCT l
+            RETURN {self.graph_store.node_id("c.chunkId")} AS nodeId, l
             '''
 
         properties = {
@@ -96,9 +97,7 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
         }
 
         results = self.graph_store.execute_query(cypher, properties, operation=operation)
-        statement_ids = [r['l'] for r in results]
-
-        return statement_ids
+        return list(dict.fromkeys(r['l'] for r in results))
     
     def _get_node_ids(self, query_bundle: QueryBundle) -> List[str]:
 

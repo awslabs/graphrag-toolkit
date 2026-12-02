@@ -52,7 +52,7 @@ class TestChunkBasedSearch:
         assert graph_store.execute_query.call_count == 1
         cypher, parameters = graph_store.execute_query.call_args.args
         assert parameters == {'chunkIds': ['c1', 'c2', 'c3'], 'statementLimit': 7}
-        assert graph_store.execute_query.call_args.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_CHUNK
+        assert graph_store.execute_query.call_args.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_CHUNKS
         assert 'IN $chunkIds' in cypher
 
     def test_chunk_based_graph_search_limits_statements_per_chunk(self):
@@ -64,6 +64,22 @@ class TestChunkBasedSearch:
         cypher, _ = graph_store.execute_query.call_args.args
         assert 'WITH c, collect(DISTINCT l.statementId)[..$statementLimit]' in cypher
         assert 'LIMIT' not in cypher
+
+    def test_chunk_based_graph_search_returns_chunk_id_with_each_statement_id(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        retriever = ChunkBasedSearch(graph_store, vector_store)
+        retriever.chunk_based_graph_search(['c1'])
+        cypher, _ = graph_store.execute_query.call_args.args
+        assert 'RETURN c.chunkId AS nodeId, l' in cypher
+
+    def test_chunk_based_graph_search_dedups_statement_ids_across_chunks(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = [
+            {'nodeId': 'c1', 'l': 's1'}, {'nodeId': 'c2', 'l': 's1'}, {'nodeId': 'c2', 'l': 's2'},
+        ]
+        retriever = ChunkBasedSearch(graph_store, vector_store)
+        assert retriever.chunk_based_graph_search(['c1', 'c2']) == ['s1', 's2']
 
     def test_chunk_based_graph_search_skips_query_without_chunk_ids(self):
         graph_store, vector_store = _stores()

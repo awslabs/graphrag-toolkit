@@ -301,48 +301,25 @@ SELECT ?chunkId ?content WHERE {{
     ]
 
 
-def _node_ids(parameters, *single_id_names) -> List[str]:
-    """Returns the ids of a search-by-node operation, sent as a `chunkIds` or
-    `nodeIds` list, or as one id under any of `single_id_names`."""
-    node_ids = parameters.get('chunkIds') or parameters.get('nodeIds')
-    if node_ids:
-        return list(node_ids)
-    for name in single_id_names:
-        if parameters.get(name):
-            return [parameters[name]]
-    return []
-
-
-def _distinct_statement_ids(rows_per_node) -> List[Dict[str, Any]]:
-    statement_ids = dict.fromkeys(row['l'] for rows in rows_per_node for row in rows)
-    return [{'l': statement_id} for statement_id in statement_ids]
-
-
 def _chunk_based_graph_search(client,
                               parameters,
                               namespace: NamespaceConfig) -> List[Dict[str, Any]]:
-    limit = _positive_int(parameters.get('statementLimit'), 100, 'statementLimit')
-    return _distinct_statement_ids(
-        _statement_ids_for_chunk_id(client, chunk_id, limit, namespace)
-        for chunk_id in _node_ids(parameters, 'chunkId', 'nodeId')
+    return _statement_ids_for_chunk_id(
+        client,
+        parameters.get('chunkId') or parameters.get('nodeId'),
+        _positive_int(parameters.get('statementLimit'), 100, 'statementLimit'),
+        namespace,
     )
 
 
 def _topic_based_entity_network_search(client,
                                        parameters,
                                        namespace: NamespaceConfig) -> List[Dict[str, Any]]:
-    limit = _positive_int(parameters.get('statementLimit'), 100, 'statementLimit')
-    return _distinct_statement_ids(
-        _statement_ids_for_topic_id(client, topic_id, limit, namespace)
-        for topic_id in _node_ids(parameters, 'nodeId')
-    )
-
-
-def _statement_ids_for_topic_id(client,
-                                topic_id,
-                                limit: int,
-                                namespace: NamespaceConfig) -> List[Dict[str, Any]]:
+    topic_id = parameters.get('nodeId')
+    if not topic_id:
+        return []
     lg = namespace.prefix_ref
+    limit = _positive_int(parameters.get('statementLimit'), 100, 'statementLimit')
     sparql = f'''{namespace.sparql_prefixes()}
 SELECT DISTINCT ?l WHERE {{
   ?topic a {lg}Topic ;
@@ -353,6 +330,64 @@ SELECT DISTINCT ?l WHERE {{
 }} LIMIT {limit}'''
     return [{'l': row['l']} for row in client.query(sparql) if row.get('l') is not None]
 
+
+
+def _statement_ids_by_node(client,
+                           sparql: str,
+                           limit: int) -> List[Dict[str, Any]]:
+    """Returns `nodeId` and `l` rows, keeping at most `limit` statements per node."""
+    rows = []
+    counts: Dict[str, int] = {}
+    for row in client.query(sparql):
+        node_id, statement_id = row.get('nodeId'), row.get('l')
+        if node_id is None or statement_id is None or counts.get(node_id, 0) >= limit:
+            continue
+        counts[node_id] = counts.get(node_id, 0) + 1
+        rows.append({'nodeId': node_id, 'l': statement_id})
+    return rows
+
+
+def _chunks_based_graph_search(client,
+                               parameters,
+                               namespace: NamespaceConfig) -> List[Dict[str, Any]]:
+    chunk_ids = parameters.get('chunkIds') or parameters.get('nodeIds') or []
+    if not chunk_ids:
+        return []
+    lg = namespace.prefix_ref
+    values = ' '.join(sparql_literal(chunk_id) for chunk_id in chunk_ids)
+    sparql = f'''{namespace.sparql_prefixes()}
+SELECT DISTINCT ?nodeId ?l WHERE {{
+  VALUES ?nodeId {{ {values} }}
+  ?chunk a {lg}Chunk ;
+         {lg}id ?nodeId .
+  ?topic {lg}topicMentionedIn ?chunk .
+  ?statement a {lg}Statement ;
+             {lg}belongsTo ?topic ;
+             {lg}id ?l .
+}}'''
+    limit = _positive_int(parameters.get('statementLimit'), 100, 'statementLimit')
+    return _statement_ids_by_node(client, sparql, limit)
+
+
+def _topics_based_entity_network_search(client,
+                                        parameters,
+                                        namespace: NamespaceConfig) -> List[Dict[str, Any]]:
+    topic_ids = parameters.get('nodeIds') or []
+    if not topic_ids:
+        return []
+    lg = namespace.prefix_ref
+    values = ' '.join(sparql_literal(topic_id) for topic_id in topic_ids)
+    sparql = f'''{namespace.sparql_prefixes()}
+SELECT DISTINCT ?nodeId ?l WHERE {{
+  VALUES ?nodeId {{ {values} }}
+  ?topic a {lg}Topic ;
+         {lg}id ?nodeId .
+  ?statement a {lg}Statement ;
+             {lg}belongsTo ?topic ;
+             {lg}id ?l .
+}}'''
+    limit = _positive_int(parameters.get('statementLimit'), 100, 'statementLimit')
+    return _statement_ids_by_node(client, sparql, limit)
 
 def _topic_content(client,
                    parameters,
@@ -796,6 +831,8 @@ _QUERY_HANDLERS = {
     GraphQueryOperation.GET_TOPIC: _topic_content,
     GraphQueryOperation.SEARCH_BY_CHUNK: _chunk_based_graph_search,
     GraphQueryOperation.SEARCH_BY_TOPIC: _topic_based_entity_network_search,
+    GraphQueryOperation.SEARCH_BY_CHUNKS: _chunks_based_graph_search,
+    GraphQueryOperation.SEARCH_BY_TOPICS: _topics_based_entity_network_search,
     GraphQueryOperation.FIND_ENTITIES_BY_KEYWORD: _entities_for_keywords,
     GraphQueryOperation.FIND_ENTITIES_BY_CHUNKS: _entities_for_chunk_ids,
     GraphQueryOperation.FIND_ENTITIES_BY_TOPICS: _entities_for_topic_ids,

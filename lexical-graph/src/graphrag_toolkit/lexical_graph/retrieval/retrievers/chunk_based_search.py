@@ -73,7 +73,8 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
         """
         Returns the ids of the statements mentioned in the given chunks, using one
         graph query for all the chunks. Each chunk contributes at most
-        `intermediate_limit` statements.
+        `intermediate_limit` statements. Each row of the query result holds the
+        chunk id as `nodeId` and a statement id as `l`.
 
         Args:
             chunk_ids: The ids of the chunks to search from.
@@ -92,7 +93,7 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
         WHERE {self.graph_store.node_id("c.chunkId")} IN $chunkIds
         WITH c, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
         UNWIND statementIds AS l
-        RETURN DISTINCT l
+        RETURN {self.graph_store.node_id("c.chunkId")} AS nodeId, l
         '''
 
         properties = {
@@ -100,10 +101,9 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
             'statementLimit': self.args.intermediate_limit
         }
 
-        results = self.graph_store.execute_query(cypher, properties, operation=GraphQueryOperation.SEARCH_BY_CHUNK)
-        statement_ids = [r['l'] for r in results]
+        results = self.graph_store.execute_query(cypher, properties, operation=GraphQueryOperation.SEARCH_BY_CHUNKS)
 
-        return statement_ids
+        return list(dict.fromkeys(r['l'] for r in results))
 
 
     def get_start_node_ids(self, query_bundle: QueryBundle) -> List[str]:

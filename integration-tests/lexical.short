@@ -11,6 +11,7 @@ query.MetadataFilteringQuery
 query.TraversalBasedQueryWithModelReranker
 query.TraversalBasedQueryWithBedrockReranker
 query.ChunkBasedTraversalQuery
+query.BatchedStatementSearchQuery
 query.SemanticGuidedQuery
 query.SemanticGuidedQueryWithSubRetrievers
 query.SemanticGuidedRerankingBeamSearchQuery

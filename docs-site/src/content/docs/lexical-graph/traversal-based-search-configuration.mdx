@@ -256,7 +256,7 @@ These settings govern how the system queries both the graph and vector stores. W
 
 ##### `intermediate_limit`
 
-Controls how many statements are identified in the first phase of a graph query, before exploring their connections (both local and global). The default value is `50`.
+Controls how many statements are identified in the first phase of a graph query, before exploring their connections (both local and global). The limit applies to each start node: `ChunkBasedSearch` and `EntityNetworkSearch` send all their start chunks or topics in one query, and each chunk or topic contributes at most this many statements. The default value is `50`.
 
 ##### `query_limit`
 
@@ -272,7 +272,7 @@ Ensures results come from a diverse range of sources. Queries to a vector store 
 
 ##### `num_workers`
  
-Sets the number of threads available for running graph queries in parallel. The default value is `10`.
+Sets the number of threads available for running graph queries in parallel. `ChunkBasedSearch` and `EntityNetworkSearch` fetch their starting statements with one query per search, so this setting does not apply to that step. The default value is `10`.
 
 #### Example
 

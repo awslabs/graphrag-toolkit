@@ -12,7 +12,7 @@ from graphrag_toolkit.lexical_graph.config import DEFAULT_RESPONSE_MODEL
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.storage import GraphStoreFactory
 from graphrag_toolkit.lexical_graph.storage import VectorStoreFactory
-from graphrag_toolkit.lexical_graph.storage.graph import NonRedactedGraphQueryLogFormatting, MultiTenantGraphStore
+from graphrag_toolkit.lexical_graph.storage.graph import NonRedactedGraphQueryLogFormatting, MultiTenantGraphStore, GraphQueryOperation
 from graphrag_toolkit.lexical_graph.storage.vector import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSemanticSearch, StatementCosineSimilaritySearch, KeywordRankingSearch, SemanticBeamGraphSearch, RerankingBeamGraphSearch
@@ -206,6 +206,65 @@ class ChunkBasedTraversalQuery(IntegrationTestBase):
                     
             handler.run_assertions(ChunkBasedTraversalQueryAssertions)
         
+class BatchedStatementSearchQuery(IntegrationTestBase):
+
+    @property
+    def description(self):
+        return 'Fetch statement ids for several chunks in one graph query'
+
+    def wait(self) -> bool:
+        with VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store:
+            return len(vector_store.get_index('chunk').top_k(QueryBundle(query_str='Neptune'), top_k=1)) == 0
+
+    def _run_test(self, handler:IntegrationTestHandler, params:Dict[str, Any]):
+
+        with(
+            GraphStoreFactory.for_graph_store(
+                os.environ['GRAPH_STORE'],
+                log_formatting=NonRedactedGraphQueryLogFormatting()
+            ) as graph_store,
+            VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store
+        ):
+
+            chunk_ids = [
+                result['chunk']['chunkId']
+                for result in vector_store.get_index('chunk').top_k(QueryBundle(query_str='Neptune'), top_k=10)
+            ]
+            limit = 50
+
+            per_chunk = {}
+            for chunk_id in chunk_ids:
+                rows = graph_store.execute_query(
+                    f'''// chunk-based graph search
+                    MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
+                    WHERE {graph_store.node_id("c.chunkId")} = $chunkId
+                    RETURN DISTINCT {graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit''',
+                    {'chunkId': chunk_id, 'statementLimit': limit},
+                    operation=GraphQueryOperation.SEARCH_BY_CHUNK
+                )
+                per_chunk[chunk_id] = {row['l'] for row in rows}
+
+            batched = ChunkBasedSearch(graph_store, vector_store, intermediate_limit=limit).chunk_based_graph_search(chunk_ids)
+            batched_limit_one = ChunkBasedSearch(graph_store, vector_store, intermediate_limit=1).chunk_based_graph_search(chunk_ids)
+
+            handler.add_output('num_chunks', len(chunk_ids))
+            handler.add_output('num_statements', len(batched))
+
+            class BatchedStatementSearchQueryAssertions(unittest.TestCase):
+
+                def test_batched_matches_one_query_per_chunk(self):
+                    """Below the limit, one batched query returns the statements of one query per chunk"""
+                    if any(len(ids) >= limit for ids in per_chunk.values()):
+                        self.skipTest('a chunk reached the statement limit, so the sets may differ')
+                    self.assertEqual(set(batched), set().union(*per_chunk.values()))
+
+                def test_limit_applies_to_each_chunk(self):
+                    """A limit of one returns at most one statement per chunk"""
+                    self.assertGreater(len(batched_limit_one), 0)
+                    self.assertLessEqual(len(batched_limit_one), len(chunk_ids))
+
+            handler.run_assertions(BatchedStatementSearchQueryAssertions)
+
 class MetadataFilteringQuery(IntegrationTestBase):
     
     @property
