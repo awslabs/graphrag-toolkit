@@ -120,7 +120,15 @@ class TestIdRewriterNewId:
         new_id = rewriter._new_id(node)
         
         assert new_id == "aws:existing-id-123"
-    
+
+    def test_new_id_rejects_an_unsafe_aws_prefixed_chunk_id(self, default_id_gen):
+        """An aws: chunk id that cannot be a path or key segment must be rejected."""
+        rewriter = IdRewriter(id_generator=default_id_gen)
+        node = TextNode(text="Test", id_="aws:chunk/1")
+
+        with pytest.raises(ValueError, match='invalid characters'):
+            rewriter._new_id(node)
+
 
     def test_new_id_for_text_node(self, default_id_gen):
         """Verify _new_id generates node ID for TextNode instances."""
