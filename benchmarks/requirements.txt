@@ -15,3 +15,5 @@ boto3>=1.28.0
 botocore>=1.31.0
 pytest>=7.0.0
 hypothesis>=6.0.0
+# LLM judge (benchmarks/scripts/judge_byokg_kgqa.py); 0.78.0 added output_config effort.
+anthropic[bedrock]>=0.78.0

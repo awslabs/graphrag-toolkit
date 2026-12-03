@@ -457,6 +457,19 @@ class TestStackEntryPoint:
                                              'byokg-kgqa/webqsp']
         assert handler.failures == []
 
+    @pytest.mark.parametrize('value, expected', [('4', 4), (None, None)])
+    def test_traversal_steps_come_from_the_environment(self, stack_env, monkeypatch, value, expected):
+        seen = []
+
+        def build(*a, traversal_steps='unset', **k):
+            seen.append(traversal_steps)
+            return _engine()
+        monkeypatch.setattr(runner, 'build_engine', build)
+        if value is not None:
+            monkeypatch.setenv('BYOKG_TRAVERSAL_STEPS', value)
+        runner.run_byokg_kgqa_test(FakeHandler(), {}, 'webqsp')
+        assert seen and set(seen) == {expected}
+
     def test_completed_runs_are_uploaded_before_a_later_run_crashes(self, stack_env, monkeypatch):
         built = []
 
@@ -822,6 +835,33 @@ class TestBuildWithLinkingOptions:
         assert engine.entity_linker.retriever is matcher
         # The linker's LLM calls are counted like the default linker's.
         assert engine.kg_linker.split_entity_lines is True and engine.kg_linker.llm_generator is counter
+
+
+class TestEngineUsageWiring:
+    """build_engine's real BedrockGenerator and CountingGenerator, with a stub bedrock-runtime."""
+
+    @pytest.fixture
+    def runtime(self, monkeypatch):
+        pytest.importorskip('graphrag_toolkit.byokg_rag')
+        import boto3
+        stub = FakeBedrockRuntime([_converse(100, 20)])
+        monkeypatch.setattr(boto3, 'client', lambda *a, **k: stub)
+        return stub
+
+    def test_one_stub_client_serves_the_generator_and_the_counter(self, runtime):
+        engine, counter = runner.build_engine(GRAPH, None, 'us-east-1', False)
+        assert engine.kg_linker.llm_generator is counter
+        assert counter.generate('question') == '<answers>x</answers>'
+        assert len(runtime.calls) == 1, 'the generator called the stub client'
+        assert counter.usage.calls == 1, 'the counter reads the client the generator used'
+        assert counter.usage.snapshot()['input'] == 100
+
+    def test_a_generator_that_skips_the_recording_client_is_caught(self, runtime, monkeypatch):
+        from graphrag_toolkit.byokg_rag.llm import bedrock_llms
+        monkeypatch.setattr(bedrock_llms, 'BedrockGenerator', lambda **kw: BedrockGeneratorLike(runtime))
+        _, counter = runner.build_engine(GRAPH, None, 'us-east-1', False)
+        with pytest.raises(RuntimeError, match='no successful Bedrock call'):
+            counter.generate('question')
 
 
 class FakeS3:
