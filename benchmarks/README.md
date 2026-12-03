@@ -327,6 +327,26 @@ and question sets, so they are context, not a gate. To compare two runs, diff th
 `aggregate.json` files: the shared `question_ids` and the `provenance` hashes show whether
 they differ only in the code under test.
 
+**LLM-judge scoring.** `python -m benchmarks.scripts.judge_byokg_kgqa --results <dir>`
+rescores saved runs (`<dataset>/<setting>/<run>/predictions.jsonl`, the layout the suite
+writes to S3) with Claude Opus 5.5 on Bedrock (`global.anthropic.claude-opus-5-5`, effort
+`low`). For each answer list, the judge says whether any answer names a gold answer, allowing
+aliases and format variants: string Hit's any-match rule. MedQA's H@2 judges the first KG
+answer and the first no-KG answer, and either being right is a hit. Each run gets
+`judge.jsonl` and `judge_summary.json` beside the string scores, which it recomputes with
+the current scorer; `judge_aggregate.json` keys each setting by its path under `--results`,
+so stacks and arms are never averaged together. A refusal or an unparsable reply is
+counted, never scored as a miss; more than 5% of them stops judging early. If any judged
+score of a run (KG, no-KG, MedQA's H@2) lacks a verdict for more than 5% of its questions,
+the files are still written with `gate.passed: false` and the command exits non-zero, unless
+`--allow-unscored` is passed. Verdicts are cached in `judge_cache.jsonl`, keyed by
+the prompt texts, so arms with the same answers, and reruns, are judged once; a truncated
+or invalid verdict is not cached, so a rerun retries it (a truncated one with a larger
+`--max-tokens`). `--dataset` and `--setting` score only the selected runs, and
+their entries update `judge_aggregate.json`; the other entries stay (unless an earlier judge model, effort or rubric made them). `--dry-run`
+counts the calls and estimates their cost; `--limit 50` is a smoke run. It needs the `anthropic` SDK
+(in `benchmarks/requirements.txt`) and `bedrock:InvokeModel` on the profile.
+
 Running locally instead (no stack): `pip install -e lexical-graph -e byokg-rag`, then
 `python -m benchmarks.scripts.benchmark_byokg_kgqa --dataset cronquestions --s3-data
 s3://my-benchmarking-bucket/byokg-data/`. Data defaults to `./byokg-data`; keep it out
