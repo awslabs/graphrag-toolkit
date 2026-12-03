@@ -258,12 +258,24 @@ def test_credentials_over_plain_http_log_a_warning_without_the_secret(caplog, qu
     ('http://[::1]:3030/ds/query', {'headers': {'Authorization': 'Bearer t'}}),
     ('https://ex.test/query', {'username': 'u', 'password': 'pw'}),
     ('http://ex.test/query', {}),
-    ('http://ex.test/query', {'headers': {'Accept-Language': 'en'}}),
 ])
 def test_no_plain_http_warning_for_loopback_https_or_no_credentials(caplog, query_endpoint, kwargs):
     with caplog.at_level(logging.WARNING):
         SPARQLDatabaseClient(query_endpoint=query_endpoint, **kwargs)
     assert _plain_http_warnings(caplog) == []
+
+
+def test_non_credential_headers_are_not_masked_or_warned_on(caplog):
+    """The seven non-credential headers must stay readable in dumps and must not trigger the plain-HTTP warning."""
+    headers = {name: f'value-{i}' for i, name in enumerate([
+        'Accept', 'accept-charset', 'Accept-Encoding', 'ACCEPT-LANGUAGE',
+        'Cache-Control', 'Content-Type', 'User-Agent',
+    ])}
+    with caplog.at_level(logging.WARNING):
+        store = SPARQLDatabaseClient(query_endpoint='http://ex.test/query', headers=headers)
+
+    assert _plain_http_warnings(caplog) == []
+    assert store.model_dump()['headers'] == headers
 
 
 def test_masking_keeps_the_real_authorization_header_on_requests():
@@ -292,19 +304,20 @@ def test_endpoint_url_credentials_are_masked_in_repr_and_dumps(field, url, maske
 
 
 @pytest.mark.parametrize('header_name', [
-    'Authorization', 'authorization', 'Proxy-Authorization', 'X-Api-Key', 'api-key',
-    'X-Auth-Token', 'Cookie', 'X-Client-Secret', 'Idempotency-Key',
+    'Authorization', 'authorization', 'Proxy-Authorization', 'X-Api-Key', 'Cookie',
+    'X-Custom-Credential', 'Signature', 'X-Request-Origin',
 ])
-def test_sensitive_headers_are_masked_and_warned_on(caplog, header_name):
+def test_headers_outside_the_non_credential_list_are_masked_and_warned_on(caplog, header_name):
+    """Every header except the listed non-credential ones must be masked and trigger the plain-HTTP warning."""
     with caplog.at_level(logging.WARNING):
         store = SPARQLDatabaseClient(query_endpoint='http://ex.test/query',
-                                     headers={header_name: 'hdr-secret', 'X-Trace': 'abc'})
+                                     headers={header_name: 'hdr-secret', 'Accept-Language': 'en-CA'})
 
     assert len(_plain_http_warnings(caplog)) == 1
-    assert store.model_dump()['headers'] == {header_name: '**********', 'X-Trace': 'abc'}
+    assert store.model_dump()['headers'] == {header_name: '**********', 'Accept-Language': 'en-CA'}
     for text in (repr(store), str(store), store.model_dump_json()):
         assert 'hdr-secret' not in text
-        assert 'abc' in text
+        assert 'en-CA' in text
     assert store.headers[header_name] == 'hdr-secret'
 
 

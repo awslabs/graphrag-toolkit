@@ -38,7 +38,10 @@ from graphrag_toolkit_contrib.lexical_graph.storage.graph.sparql.sparql_updates 
 logger = logging.getLogger(__name__)
 
 _MASKED = '**********'
-_SENSITIVE_HEADER_PARTS = ('auth', 'token', 'secret', 'key', 'password', 'session')
+_NON_CREDENTIAL_HEADERS = frozenset({
+    'accept', 'accept-charset', 'accept-encoding', 'accept-language',
+    'cache-control', 'content-type', 'user-agent',
+})
 
 
 def has_authorization_header(headers: Dict[str, str]) -> bool:
@@ -53,8 +56,7 @@ def _url_has_credentials(url: Optional[str]) -> bool:
 
 
 def _is_sensitive_header(name: str) -> bool:
-    lowered = name.lower()
-    return lowered == 'cookie' or any(part in lowered for part in _SENSITIVE_HEADER_PARTS)
+    return name.lower() not in _NON_CREDENTIAL_HEADERS
 
 
 def _mask_sensitive_headers(headers: Dict[str, str]) -> Dict[str, str]:
