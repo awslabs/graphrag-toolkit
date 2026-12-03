@@ -22,6 +22,9 @@ from benchmarks.utils.byokg_kgqa import DATASETS, f1, hit, hit_at_2
 
 logger = logging.getLogger(__name__)
 
+# Verdict statuses that are not cached, so a rerun asks the judge again.
+RETRY_STATUSES = ('truncated', 'invalid')
+
 JUDGE_NAME = 'Claude Opus 5.5'
 # The global cross-region profile: the bedrock-runtime endpoint serves Opus 5.5 only
 # through a geo or global profile, and global carries no regional premium.
@@ -127,12 +130,22 @@ class JudgeCache:
         self.path = path
         self._lock = threading.Lock()
         self._verdicts: Dict[str, Dict[str, Any]] = {}
+        self._needs_newline = False
         if os.path.exists(path):
             with open(path, encoding='utf-8') as f:
-                for line in f:
-                    if line.strip():
-                        entry = json.loads(line)
-                        self._verdicts[entry['key']] = entry['verdict']
+                text = f.read()
+            # A run killed mid-write leaves a cut-off last line with no newline: skip it (that
+            # list is judged again) and start the next entry on a line of its own.
+            self._needs_newline = bool(text) and not text.endswith('\n')
+            for number, line in enumerate(text.splitlines(), start=1):
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                    self._verdicts[entry['key']] = entry['verdict']
+                except (ValueError, KeyError, TypeError):
+                    logger.warning('%s line %d is not a cached verdict (an interrupted write?); '
+                                   'that answer list will be judged again', path, number)
 
     def get(self, key: str) -> Optional[Dict[str, Any]]:
         return self._verdicts.get(key)
@@ -141,12 +154,16 @@ class JudgeCache:
         with self._lock:
             self._verdicts[key] = verdict
             with open(self.path, 'a', encoding='utf-8') as f:
+                if self._needs_newline:
+                    f.write('\n')
+                    self._needs_newline = False
                 f.write(json.dumps({'key': key, 'verdict': verdict}, ensure_ascii=False) + '\n')
 
 
 class Judge:
     """Judges units through an anthropic Bedrock client, caching every verdict except a
-    truncated one, which a rerun with a larger max_tokens should retry."""
+    truncated or an invalid one: a rerun retries those (a truncated one with a larger
+    max_tokens). A refusal is cached, since the same prompt is refused again."""
 
     def __init__(self, client, cache: JudgeCache, model_id: str = JUDGE_MODEL_ID,
                  effort: str = 'low', max_tokens: int = 2048):
@@ -169,7 +186,7 @@ class Judge:
                 messages=[{'role': 'user', 'content': unit.prompt()}],
                 output_config={'effort': self.effort, 'format': {'type': 'json_schema', 'schema': VERDICT_SCHEMA}})
             verdict = parse_verdict(response)
-            if verdict['status'] == 'truncated':
+            if verdict['status'] in RETRY_STATUSES:
                 self._uncached[key] = verdict
             else:
                 self.cache.put(key, verdict)

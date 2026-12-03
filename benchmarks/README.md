@@ -341,8 +341,10 @@ score of a run (KG, no-KG, MedQA's H@2) lacks a verdict for more than 5% of its 
 the files are still written with `gate.passed: false` and the command exits non-zero, unless
 `--allow-unscored` is passed. Verdicts are cached in `judge_cache.jsonl`, keyed by
 the prompt texts, so arms with the same answers, and reruns, are judged once; a truncated
-verdict is not cached, so a rerun with a larger `--max-tokens` retries it. `--dry-run` counts
-the calls and estimates their cost; `--limit 50` is a smoke run. It needs the `anthropic` SDK
+or invalid verdict is not cached, so a rerun retries it (a truncated one with a larger
+`--max-tokens`). `--dataset` and `--setting` score only the selected runs, and
+their entries update `judge_aggregate.json`; the other entries stay (unless an earlier judge model, effort or rubric made them). `--dry-run`
+counts the calls and estimates their cost; `--limit 50` is a smoke run. It needs the `anthropic` SDK
 (in `benchmarks/requirements.txt`) and `bedrock:InvokeModel` on the profile.
 
 Running locally instead (no stack): `pip install -e lexical-graph -e byokg-rag`, then

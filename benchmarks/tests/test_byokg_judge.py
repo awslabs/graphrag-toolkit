@@ -281,3 +281,69 @@ class TestReviewFixes:
         retry = FakeClient()
         assert cli.main(['--results', str(root), '--max-tokens', '8192'], client=retry) == 0
         assert len(retry.requests) == 1 and retry.requests[0]['max_tokens'] == 8192
+
+    def test_invalid_verdicts_are_not_cached_so_a_rerun_retries_them(self, tmp_path):
+        root = _results(tmp_path, settings=('single_best_match-on',))
+        invalid = FakeClient(fail_with=_message('{"verdict": "maybe", "matched_gold": "", "explanation": ""}'))
+        with pytest.raises(RuntimeError, match='no verdict'):
+            cli.main(['--results', str(root)], client=invalid)
+        assert not (root / 'judge_cache.jsonl').exists() or not (root / 'judge_cache.jsonl').read_text()
+        retry = FakeClient()
+        assert cli.main(['--results', str(root)], client=retry) == 0
+        assert len(retry.requests) == 1
+
+    def test_a_cache_cut_off_mid_write_skips_that_line_and_keeps_appending(self, tmp_path):
+        path = tmp_path / 'cache.jsonl'
+        unit = bj.record_units('webqsp', RECORD)[bj.KG]
+        good = bj.parse_verdict(_message(_verdict()))
+        path.write_text(json.dumps({'key': 'kept', 'verdict': good}) + '\n' + '{"key": "cut", "verdi')
+        cache = bj.JudgeCache(str(path))  # no JSONDecodeError
+        assert cache.get('kept') == good and cache.get('cut') is None
+        judge = bj.Judge(FakeClient(), cache)
+        first = judge.judge(unit)  # the list whose line was cut off is judged again
+        again = bj.JudgeCache(str(path))  # the new entry starts on its own line, so it is not lost
+        key = unit.key(judge.model_id, judge.effort)
+        assert again.get('kept') == good and again.get(key) == first
+
+    def test_a_unit_without_a_verdict_raises_instead_of_scoring_a_miss(self, tmp_path):
+        root = _results(tmp_path, settings=('single_best_match-on',))
+        judge = bj.Judge(FakeClient(fail_with=AssertionError), bj.JudgeCache(str(tmp_path / 'cache.jsonl')))
+        with pytest.raises(RuntimeError, match=r'WebQTest-1 has no cached verdict'):
+            cli.write_outputs(str(root), cli.find_runs(str(root)), judge)
+        assert not (root / 'judge_aggregate.json').exists()
+
+    def test_an_empty_run_next_to_a_good_one_is_left_out_of_the_means(self, tmp_path):
+        root = _results(tmp_path, settings=('single_best_match-on',))
+        empty = root / 'byokg-kgqa' / 'webqsp' / 'single_best_match-on' / 'run2'
+        empty.mkdir()
+        (empty / 'predictions.jsonl').write_text('')
+        assert cli.main(['--results', str(root)], client=FakeClient()) == 0  # no TypeError
+        agg = json.loads((root / 'judge_aggregate.json').read_text())['settings']['byokg-kgqa/webqsp/single_best_match-on']
+        assert (agg['runs'], agg['mean'], agg['string_mean']) == (2, 100.0, 0.0)
+
+    def test_the_filters_pick_runs_and_update_only_their_entries_in_the_aggregate(self, tmp_path):
+        _results(tmp_path)  # webqsp: single_best_match-on and -off
+        root = _results(tmp_path, dataset='cwq', settings=('single_best_match-on',))
+        cli.main(['--results', str(root), '--setting', 'single_best_match-on'], client=FakeClient())
+        agg = json.loads((root / 'judge_aggregate.json').read_text())['settings']
+        assert sorted(agg) == ['byokg-kgqa/cwq/single_best_match-on', 'byokg-kgqa/webqsp/single_best_match-on']
+        for p in root.rglob('judge.jsonl'):
+            p.unlink()
+        cli.main(['--results', str(root), '--dataset', 'webqsp'], client=FakeClient())
+        agg = json.loads((root / 'judge_aggregate.json').read_text())['settings']
+        assert sorted(agg) == ['byokg-kgqa/cwq/single_best_match-on', 'byokg-kgqa/webqsp/single_best_match-off',
+                               'byokg-kgqa/webqsp/single_best_match-on'], 'the earlier cwq entry stays'
+        assert not list((root / 'byokg-kgqa' / 'cwq').rglob('judge.jsonl')), 'the unselected dataset was not scored'
+
+    def test_an_aggregate_from_another_judge_or_a_broken_one_is_not_kept(self, tmp_path):
+        root = _results(tmp_path)
+        cli.main(['--results', str(root)], client=FakeClient())
+        path = root / 'judge_aggregate.json'
+        old = json.loads(path.read_text())
+        old['judge']['rubric_version'] = 'older'
+        path.write_text(json.dumps(old))
+        cli.main(['--results', str(root), '--setting', 'single_best_match-on'], client=FakeClient())
+        assert sorted(json.loads(path.read_text())['settings']) == ['byokg-kgqa/webqsp/single_best_match-on']
+        path.write_text('{not json')
+        cli.main(['--results', str(root), '--setting', 'single_best_match-off'], client=FakeClient())
+        assert sorted(json.loads(path.read_text())['settings']) == ['byokg-kgqa/webqsp/single_best_match-off']

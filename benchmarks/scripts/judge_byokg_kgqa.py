@@ -6,7 +6,10 @@
 Reads every <dataset>/<setting>/<run>/predictions.jsonl under --results and writes,
 next to each, judge.jsonl (per-question verdicts beside the recomputed string scores)
 and judge_summary.json, plus judge_aggregate.json at --results. Verdicts are cached in
---cache, so a rerun pays only for answers not judged before.
+--cache, so a rerun pays only for answers not judged before. With --dataset or --setting
+only the selected runs are scored, and their entries replace the same entries in an existing
+judge_aggregate.json; the other entries stay. An existing aggregate made by another judge
+model, effort or rubric version is not kept.
 
   python -m benchmarks.scripts.judge_byokg_kgqa --results ~/byokg-baseline --dry-run
   python -m benchmarks.scripts.judge_byokg_kgqa --results ~/byokg-baseline --limit 50
@@ -76,6 +79,20 @@ def judge_units(judge: Judge, units: Sequence, workers: int, max_unscored_share:
     return dict(totals)
 
 
+def _earlier_settings(results: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    """Entries of an existing aggregate to keep: those made by the same judge, so a filtered
+    rerun updates its own entries and leaves the rest. Unreadable or other-judge: none."""
+    path = os.path.join(results, 'judge_aggregate.json')
+    try:
+        with open(path, encoding='utf-8') as f:
+            old = json.load(f)
+        if old.get('judge') == meta:
+            return dict(old['settings'])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
 def write_outputs(results: str, runs, judge: Judge, allow_unscored: bool = False) -> Dict[str, Any]:
     """Score every run from its verdicts; write per-run files and the aggregate. Raises
     after writing them (marked gate.passed false) when any judged metric of a run lacks a
@@ -106,17 +123,18 @@ def write_outputs(results: str, runs, judge: Judge, allow_unscored: bool = False
             json.dump(summary, f, indent=2)
         by_setting[(group, dataset, setting)].append({'run': run, **summary})
 
-    aggregate = {'judge': meta, 'settings': {}}
+    aggregate = {'judge': meta, 'settings': _earlier_settings(results, meta)}
     for (group, dataset, setting), summaries in sorted(by_setting.items()):
         key = headline(dataset)
         string_key = key.replace('judge_', '')
         scores = [s[key] for s in summaries if s[key] is not None]
+        string_scores = [s[string_key] for s in summaries if s[string_key] is not None]  # None: an empty run
         name = '/'.join(part for part in (group, dataset, setting) if part != '.')
         aggregate['settings'][name] = {
             'metric': key, 'runs': len(summaries),
             'mean': round(sum(scores) / len(scores), 1) if scores else None,
             'min': min(scores, default=None), 'max': max(scores, default=None),
-            'string_mean': round(sum(s[string_key] for s in summaries) / len(summaries), 1),
+            'string_mean': round(sum(string_scores) / len(string_scores), 1) if string_scores else None,
             'n_unscored': {m: sum(s['n_unscored'][m] for s in summaries) for m in summaries[0]['n_unscored']},
             'gate_passed': all(s['gate']['passed'] for s in summaries),
             'per_run': summaries}
@@ -124,7 +142,8 @@ def write_outputs(results: str, runs, judge: Judge, allow_unscored: bool = False
         json.dump(aggregate, f, indent=2)
     if over and not allow_unscored:
         raise RuntimeError(f'more than {MAX_UNSCORED_SHARE:.0%} of questions have no verdict in: {"; ".join(over)} '
-                           f'(rerun with a larger --max-tokens to retry truncated ones, or pass --allow-unscored)')
+                           f'(rerun to retry truncated or invalid ones, with a larger --max-tokens for truncated, '
+                           f'or pass --allow-unscored)')
     return aggregate
 
 
@@ -179,6 +198,8 @@ def main(argv: Optional[Sequence[str]] = None, client=None) -> int:
         if args.limit is not None:
             print(json.dumps(totals, indent=2))
             return 0
+    if args.dataset or args.setting:
+        logger.info('scoring only the %d selected runs: their entries update judge_aggregate.json', len(runs))
     aggregate = write_outputs(args.results, runs, judge, allow_unscored=args.allow_unscored)
     for name, agg in aggregate['settings'].items():
         logger.info('%s: %s %s (string %s) over %d runs, unscored %s', name, agg['metric'], agg['mean'],
