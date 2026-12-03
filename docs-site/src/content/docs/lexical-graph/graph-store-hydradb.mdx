@@ -1,0 +1,91 @@
+---
+title: HydraDB Graph Store
+---
+
+### Topics
+
+  - [Overview](#overview)
+  - [Install package](#install-package)
+  - [Run HydraDB](#run-hydradb)
+  - [Registering HydraDB as a graph store](#registering-hydradb-as-a-graph-store)
+  - [Creating a HydraDB graph store](#creating-a-hydradb-graph-store)
+  - [Limits](#limits)
+
+### Overview
+
+You can use HydraDB as a graph store. HydraDB keeps the graph in S3-compatible object storage and speaks Bolt. Vectors stay in the vector store you already configured. HydraDB is only the graph.
+
+HydraDB 0.5.0 speaks Bolt and a subset of openCypher. It is not a Neptune stand-in. This store does not send lexical-graph's own Cypher. Builders and retrievers pass a `GraphQueryOperation`, and the store runs a statement that subset accepts.
+
+### Install package
+
+The HydraDB graph store is a separate contributor package. Install lexical-graph, then:
+
+```text
+pip install https://github.com/awslabs/graphrag-toolkit/archive/refs/heads/main.zip#subdirectory=lexical-graph-contrib/hydradb
+```
+
+### Run HydraDB
+
+A local plaintext node, using the image and token from the HydraDB documentation. Tag `0.5.0` is the release this store was written against.
+
+```bash
+mkdir -p .hydradb/store
+printf '%s\n' 'local-development-token-32-bytes' > .hydradb/auth-token
+chmod 600 .hydradb/auth-token
+
+docker run -d --name hydradb \
+  -p 127.0.0.1:7687:7687 -p 127.0.0.1:8443:8443 -p 127.0.0.1:9090:9090 \
+  -v "$PWD/.hydradb/store:/data" \
+  -v "$PWD/.hydradb/auth-token:/run/secrets/auth-token:ro" \
+  -e CLOUD_PROVIDER=local -e LOCAL_PATH=/data \
+  -e GRAPH_NAMESPACE=default -e GRAPH_ID=default \
+  -e GRAPH_CELL_ID=cell-0 -e GRAPH_CELLS=cell-0 -e GRAPH_NODE_ID=node-0 \
+  -e GRAPH_ADVERTISED_BOLT_ADDR=127.0.0.1:7687 \
+  -e GRAPH_BOLT_NODE_ADDRESSES=node-0=127.0.0.1:7687 \
+  -e GRAPH_AUTH_TOKEN_FILE=/run/secrets/auth-token -e GRAPH_ALLOW_PLAINTEXT=true \
+  ghcr.io/hydra-db/hydradb:0.5.0
+```
+
+`curl -fsS http://127.0.0.1:9090/readyz` should succeed before you connect. On Linux, if the container exits with `Permission denied`, change the owner of `.hydradb/store` and the token file to uid `10001`.
+
+### Registering HydraDB as a graph store
+
+Register `HydraDBGraphStoreFactory` with `GraphStoreFactory` before creating the store:
+
+```python
+from graphrag_toolkit.lexical_graph.storage import GraphStoreFactory
+from graphrag_toolkit_contrib.lexical_graph.storage.graph.hydradb import HydraDBGraphStoreFactory
+
+GraphStoreFactory.register(HydraDBGraphStoreFactory)
+```
+
+### Creating a HydraDB graph store
+
+Pass a connection string that starts with `hydradb://`. That scheme is not a Neo4j scheme, so it is not opened as a Neo4j store. The path is the HydraDB graph id and defaults to `default`. The password is the bearer token. The username can be any non-empty string.
+
+```python
+from graphrag_toolkit.lexical_graph.storage import GraphStoreFactory
+from graphrag_toolkit_contrib.lexical_graph.storage.graph.hydradb import HydraDBGraphStoreFactory
+
+GraphStoreFactory.register(HydraDBGraphStoreFactory)
+
+with GraphStoreFactory.for_graph_store(
+    'hydradb://127.0.0.1:7687/default',
+    username='neo4j',
+    password='local-development-token-32-bytes',
+) as graph_store:
+    ...
+```
+
+`hydradb+s://` and `hydradb+ssc://` are the TLS forms. `graph_store_type='hydradb'` forces this factory when you pass it to `for_graph_store`.
+
+Tenant isolation matches the Neo4j store: labels carry the tenant id.
+
+### Limits
+
+`init()` does not create indexes. HydraDB has no schema, fulltext, or vector index. Keyword lookup is `=` or `STARTS WITH` on the entity search string.
+
+Lexical-graph string ids are stored as a stable 63-bit integer, which is what HydraDB uses as the node id, and the original string is kept on the node. Writes are split at 1024 rows. Edges are merged on a stable relationship id so indexing the same link again does not insert a duplicate. Bolt transactions are not used; each statement auto-commits.
+
+Calls that do not pass a `GraphQueryOperation` are sent through as written. Statements outside the subset fail at the server. The package README lists the operations that are implemented and the subset limits they avoid.

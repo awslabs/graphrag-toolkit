@@ -17,12 +17,14 @@ on:
     paths:
       - "lexical-graph/**"
       - "lexical-graph-contrib/sparql/**"
+      - "lexical-graph-contrib/hydradb/**"
       - ".github/workflows/lexical-graph-tests.yml"
   pull_request:
     branches: [main, 'v*.*.x']
     paths:
       - "lexical-graph/**"
       - "lexical-graph-contrib/sparql/**"
+      - "lexical-graph-contrib/hydradb/**"
       - ".github/workflows/lexical-graph-tests.yml"
 
 jobs:
@@ -44,7 +46,7 @@ jobs:
               echo "MISSING: $file"
               MISSING=$((MISSING + 1))
             fi
-          done < <(find lexical-graph lexical-graph-contrib/sparql -name '*.py' -print0)
+          done < <(find lexical-graph lexical-graph-contrib/sparql lexical-graph-contrib/hydradb -name '*.py' -print0)
           if [ "$MISSING" -gt 0 ]; then
             echo ""
             echo "ERROR: $MISSING file(s) missing the license header."
@@ -90,6 +92,7 @@ jobs:
             -r src/graphrag_toolkit/lexical_graph/requirements.txt
           uv pip install --python .venv/bin/python -e '.[test]'
           uv pip install --python .venv/bin/python -e '../lexical-graph-contrib/sparql[neptune]'
+          uv pip install --python .venv/bin/python -e '../lexical-graph-contrib/hydradb'
 
       - name: Run tests
         id: run_tests
@@ -100,7 +103,8 @@ jobs:
             -v --cov-config=.coveragerc --cov=graphrag_toolkit.lexical_graph \
             --cov=graphrag_toolkit_contrib \
             -l --tb=short --maxfail=1 --cov-fail-under=56 \
-            tests/ ../lexical-graph-contrib/sparql/tests/
+            tests/ ../lexical-graph-contrib/sparql/tests/ \
+            ../lexical-graph-contrib/hydradb/tests/
 
       - name: Run Claude batch request tests on anthropic 1.x
         env:
