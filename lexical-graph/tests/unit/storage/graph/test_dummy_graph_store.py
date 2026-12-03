@@ -214,7 +214,8 @@ def test_not_implemented_operation_is_raised_once_with_its_cause():
     store = DummyGraphStore()
     with patch.object(DummyGraphStore, '_execute_operation', side_effect=NotImplementedError('no')) as execute, \
             pytest.raises(GraphQueryError) as exc_info:
-        store.execute_query('MATCH (n) RETURN n', operation=GraphQueryOperation.SEARCH_BY_CHUNKS)
+        store.execute_query_with_retry('MATCH (n) RETURN n', {}, max_attempts=3, max_wait=0,
+                                       operation=GraphQueryOperation.SEARCH_BY_CHUNKS)
 
     assert execute.call_count == 1
     assert isinstance(exc_info.value.__cause__, NotImplementedError)
