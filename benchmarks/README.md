@@ -281,6 +281,20 @@ enter the resume fingerprint, so an arm never reuses another arm's runs. Each ru
 `seed_recall`: the share of a question's gold topic entities among the nodes BYOKG linked
 (not computed for MedQA, which has none).
 
+**Optional traversal steps.** `BYOKG_TRAVERSAL_STEPS` (default: the library's 3) sets how
+many exploration steps the agentic retriever takes per round; `BYOKG_MAX_ITERATIONS` sets the
+rounds. Both enter the resume fingerprint, so give each setting of a sweep its own stack or
+`--out`. Each record lists, per round, the steps taken, whether it ended on FINISH, and
+whether entities were left to explore; `exploration_capped` in `summary.json` is the share
+of questions where a round used every step with entities still to explore, so more steps
+might have helped.
+
+**Token usage and failed calls.** Every Bedrock Converse call's tokens are recorded, per
+question for the KG path (`llm_tokens`) and the no-KG answer (`vanilla_llm_tokens`), with
+per-run means and totals in `summary.json`. Embedding calls are not counted. A model call
+that never succeeds within the generator's retries now errors the question: the generator
+returns failure text instead of raising, which used to be scored as an answer.
+
 **Optional answer selection.** Off by default. `BYOKG_ANSWER_SELECTION=true` reranks the
 retrieved context against the question (`ContextSelector` with the BGE reranker, on GPU
 if there is one), keeps the top `BYOKG_CONTEXT_MAX_LINES` lines (default 20) plus up to as many

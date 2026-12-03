@@ -223,7 +223,8 @@ def _dataset_on_disk(tmp_path):
 def fake_engine(monkeypatch):
     built = []
 
-    def build(graph, model, region, sbm, parts=None, context_selector=None, split_entity_lines=False):
+    def build(graph, model, region, sbm, parts=None, context_selector=None, split_entity_lines=False,
+                  traversal_steps=None):
         engine, counter = _engine()
         built.append(sbm)
         return engine, counter
@@ -325,7 +326,8 @@ class TestProvenance:
         assert p['git_sha'] == 'abc123-dirty'
         assert p['inference']['model_name'] == 'fake-model'
         assert set(p) == {'git_sha', 'byokg_rag_source_sha256', 'byokg_rag_prompts_sha256',
-                          'benchmark_code_sha256', 'data_sha256', 'inference', 'retrieval', 'answer_selection'}
+                          'benchmark_code_sha256', 'data_sha256', 'inference', 'retrieval', 'answer_selection',
+                          'traversal'}
 
     def test_tree_hash_skips_pycache(self, tmp_path):
         (tmp_path / 'm.py').write_text('x = 1')
@@ -454,6 +456,19 @@ class TestStackEntryPoint:
                                              'byokg-kgqa/webqsp/single_best_match-on/run1',
                                              'byokg-kgqa/webqsp']
         assert handler.failures == []
+
+    @pytest.mark.parametrize('value, expected', [('4', 4), (None, None)])
+    def test_traversal_steps_come_from_the_environment(self, stack_env, monkeypatch, value, expected):
+        seen = []
+
+        def build(*a, traversal_steps='unset', **k):
+            seen.append(traversal_steps)
+            return _engine()
+        monkeypatch.setattr(runner, 'build_engine', build)
+        if value is not None:
+            monkeypatch.setenv('BYOKG_TRAVERSAL_STEPS', value)
+        runner.run_byokg_kgqa_test(FakeHandler(), {}, 'webqsp')
+        assert seen and set(seen) == {expected}
 
     def test_completed_runs_are_uploaded_before_a_later_run_crashes(self, stack_env, monkeypatch):
         built = []
@@ -620,7 +635,7 @@ class TestRetrievalWiring:
         monkeypatch.setattr(runner, 'build_retrieval_parts', build_parts)
         monkeypatch.setattr(runner, 'build_engine',
                             lambda graph, model, region, sbm, parts=None, context_selector=None,
-                            split_entity_lines=False: built.append(parts) or _engine())
+                            split_entity_lines=False, traversal_steps=None: built.append(parts) or _engine())
         return seen, built
 
     def _run(self, tmp_path, **kw):
@@ -725,7 +740,8 @@ class TestEntityLinkingWiring:
             seen['cache_dirs'].append(cache_dir)
             return runner.RetrievalParts(entity_matcher='MATCHER')
 
-        def build(graph, model, region, sbm, parts=None, context_selector=None, split_entity_lines=False):
+        def build(graph, model, region, sbm, parts=None, context_selector=None, split_entity_lines=False,
+                  traversal_steps=None):
             seen['matchers'].append(parts.entity_matcher)
             seen['split'].append(split_entity_lines)
             return _engine()
@@ -819,6 +835,33 @@ class TestBuildWithLinkingOptions:
         assert engine.entity_linker.retriever is matcher
         # The linker's LLM calls are counted like the default linker's.
         assert engine.kg_linker.split_entity_lines is True and engine.kg_linker.llm_generator is counter
+
+
+class TestEngineUsageWiring:
+    """build_engine's real BedrockGenerator and CountingGenerator, with a stub bedrock-runtime."""
+
+    @pytest.fixture
+    def runtime(self, monkeypatch):
+        pytest.importorskip('graphrag_toolkit.byokg_rag')
+        import boto3
+        stub = FakeBedrockRuntime([_converse(100, 20)])
+        monkeypatch.setattr(boto3, 'client', lambda *a, **k: stub)
+        return stub
+
+    def test_one_stub_client_serves_the_generator_and_the_counter(self, runtime):
+        engine, counter = runner.build_engine(GRAPH, None, 'us-east-1', False)
+        assert engine.kg_linker.llm_generator is counter
+        assert counter.generate('question') == '<answers>x</answers>'
+        assert len(runtime.calls) == 1, 'the generator called the stub client'
+        assert counter.usage.calls == 1, 'the counter reads the client the generator used'
+        assert counter.usage.snapshot()['input'] == 100
+
+    def test_a_generator_that_skips_the_recording_client_is_caught(self, runtime, monkeypatch):
+        from graphrag_toolkit.byokg_rag.llm import bedrock_llms
+        monkeypatch.setattr(bedrock_llms, 'BedrockGenerator', lambda **kw: BedrockGeneratorLike(runtime))
+        _, counter = runner.build_engine(GRAPH, None, 'us-east-1', False)
+        with pytest.raises(RuntimeError, match='no successful Bedrock call'):
+            counter.generate('question')
 
 
 class FakeS3:
@@ -1158,7 +1201,8 @@ class TestAnswerSelectionWiring:
     def spy(self, monkeypatch):
         engines, selectors = [], []
 
-        def build(graph, model, region, sbm, parts=None, context_selector=None, split_entity_lines=False):
+        def build(graph, model, region, sbm, parts=None, context_selector=None, split_entity_lines=False,
+                  traversal_steps=None):
             engine, counter = _engine()
             engines.append(engine)
             selectors.append(context_selector)
@@ -1195,3 +1239,282 @@ class TestAnswerSelectionWiring:
         self._run(tmp_path)
         with pytest.raises(RuntimeError, match='different configuration'):
             self._run(tmp_path, answer_selection=runner.AnswerSelectionConfig(enabled=True))
+
+
+# --- token usage, failed calls and exploration steps -------------------------------
+
+from benchmarks.utils.bedrock_usage import UsageRecordingClient  # noqa: E402
+
+
+def _converse(input_tokens=100, output_tokens=20, cache_read=None, text='<answers>x</answers>'):
+    """A Converse response as boto3 returns it."""
+    usage = {'inputTokens': input_tokens, 'outputTokens': output_tokens, 'totalTokens': input_tokens + output_tokens}
+    if cache_read is not None:
+        usage['cacheReadInputTokens'] = cache_read
+    return {'output': {'message': {'role': 'assistant', 'content': [{'text': text}]}},
+            'stopReason': 'end_turn', 'usage': usage, 'metrics': {'latencyMs': 400}}
+
+
+class FakeBedrockRuntime:
+    def __init__(self, responses=None):
+        self.responses, self.calls = responses, []
+
+    def converse(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.responses.pop(0) if self.responses else _converse()
+
+
+class BedrockGeneratorLike:
+    """BedrockGenerator's contract: converse() through its client, the last content
+    block's text returned; once its retries run out it returns failure text, not an error."""
+    model_name, max_new_tokens, max_retries = 'fake-model', 4096, 10
+
+    def __init__(self, client, give_up=False):
+        self.client, self.give_up = client, give_up
+
+    def generate(self, prompt, system_prompt=None):
+        if self.give_up:
+            return 'Failed to generate a response after multiple attempts.'
+        response = self.client.converse(modelId='m', messages=[{'role': 'user', 'content': [{'text': prompt}]}])
+        return response['output']['message']['content'][-1]['text']
+
+
+class TestUsageRecording:
+    def test_sums_usage_and_builds_the_client_lazily(self):
+        made = []
+        usage = UsageRecordingClient(lambda: made.append(1) or FakeBedrockRuntime(
+            [_converse(100, 20), _converse(50, 5, cache_read=30)]))
+        assert made == [], 'no client until the first call'
+        usage.converse(modelId='m', messages=[])
+        usage.converse(modelId='m', messages=[])
+        assert usage.calls == 2
+        assert usage.snapshot() == {'input': 150, 'output': 25, 'cache_read': 30, 'cache_write': 0}
+        usage.reset()
+        assert (usage.calls, usage.snapshot()['input'], made) == (0, 0, [1])
+
+    def test_a_response_without_usage_fails_loud(self):
+        usage = UsageRecordingClient(lambda: FakeBedrockRuntime([{'output': {}, 'stopReason': 'end_turn'}]))
+        with pytest.raises(ValueError, match='no token usage'):
+            usage.converse()
+
+    def test_other_attributes_are_the_clients(self):
+        client = FakeBedrockRuntime()
+        client.meta = 'region'
+        assert UsageRecordingClient(lambda: client).meta == 'region'
+
+
+class TestFailedCalls:
+    def test_a_generate_without_a_successful_call_raises(self):
+        usage = UsageRecordingClient(FakeBedrockRuntime)
+        counter = runner.CountingGenerator(BedrockGeneratorLike(usage, give_up=True), usage=usage)
+        with pytest.raises(RuntimeError, match='no successful Bedrock call'):
+            counter.generate('p')
+
+    def test_a_given_up_question_is_an_error_not_an_answer(self):
+        usage = UsageRecordingClient(FakeBedrockRuntime)
+        counter = runner.CountingGenerator(BedrockGeneratorLike(usage, give_up=True), usage=usage)
+        r = runner.run_question(FakeEngine(counter), counter, QUESTION, QUESTION.schema, 2, 2)
+        assert r['error'].startswith('RuntimeError: no successful Bedrock call') and r['hit'] == 0
+
+    def test_tokens_split_between_the_kg_path_and_the_no_kg_answer(self):
+        usage = UsageRecordingClient(lambda: FakeBedrockRuntime([_converse(1000, 50)] * 3 + [_converse(200, 10)]))
+        counter = runner.CountingGenerator(BedrockGeneratorLike(usage), usage=usage)
+        r = runner.run_question(FakeEngine(counter, kg_calls=3), counter, QUESTION, QUESTION.schema, 2, 2)
+        assert r['llm_tokens'] == {'input': 3000, 'output': 150, 'cache_read': 0, 'cache_write': 0}
+        assert r['vanilla_llm_tokens'] == {'input': 200, 'output': 10, 'cache_read': 0, 'cache_write': 0}
+
+
+class FakeTraversal:
+    """GTraversal.one_hop_triplets over GRAPH: the source nodes' facts, as tuples."""
+
+    def one_hop_triplets(self, source_nodes):
+        return {tuple(t) for node in source_nodes for rel in GRAPH.get(node, {}).values() for t in rel['triplets']}
+
+
+class FakeAgenticRetriever:
+    """AgenticRetriever's surface: its prompt templates, max_num_iterations,
+    graph_traversal and llm_generator, and per step a relation- then an entity-selection call."""
+    prompt = {'relation_selection_prompt': "' Your task is to select relations. <question> {question}",
+              'entity_selection_prompt': "' Given a question, select entities. Question: {question}"}
+
+    def __init__(self, generator, max_num_iterations=3, finish_at=None):
+        self.llm_generator, self.max_num_iterations, self.finish_at = generator, max_num_iterations, finish_at
+        self.graph_traversal = FakeTraversal()
+        self.responses = generator  # the scripted model, behind whatever wraps llm_generator
+
+    def retrieve(self, query, source_nodes, history_context=None):
+        for step in range(1, self.max_num_iterations + 1):
+            self.llm_generator.generate(self.prompt['relation_selection_prompt'].format(question=query))
+            self.responses.finish = step == self.finish_at
+            response = self.llm_generator.generate(self.prompt['entity_selection_prompt'].format(question=query))
+            if 'FINISH' in response:
+                return []
+        return []
+
+
+class EntityResponses:
+    finish = False
+
+    def generate(self, prompt, system_prompt=None):
+        return '<next-entities>\nFINISH\n</next-entities>' if self.finish else '<next-entities>\nGiants\n</next-entities>'
+
+
+class TestExplorationRecorder:
+    def test_rounds_record_steps_and_whether_they_finished(self):
+        retriever = FakeAgenticRetriever(EntityResponses(), max_num_iterations=3, finish_at=2)
+        recorder = runner.ExplorationRecorder(retriever)
+        with recorder:
+            retriever.retrieve('q', ['Lou Seal'])
+            retriever.finish_at = None
+            retriever.retrieve('q', ['Giants'])
+        assert recorder.rounds == [{'steps': 2, 'finished': True, 'pending': False},
+                                   {'steps': 3, 'finished': False, 'pending': True}]
+        assert recorder.budget == 3
+        assert 'retrieve' not in vars(retriever) and isinstance(retriever.llm_generator, EntityResponses), 'restored'
+
+    def test_a_retriever_without_the_templates_records_nothing(self):
+        recorder = runner.ExplorationRecorder(object())
+        with recorder:
+            pass
+        assert not recorder.enabled and recorder.rounds == []
+        no_traversal = FakeAgenticRetriever(EntityResponses())
+        del no_traversal.graph_traversal
+        assert not runner.ExplorationRecorder(no_traversal).enabled
+
+    def test_real_agentic_retriever_prompts_are_recognized(self):
+        pytest.importorskip('graphrag_toolkit.byokg_rag')
+        from graphrag_toolkit.byokg_rag.graph_retrievers import AgenticRetriever, GTraversal, TripletGVerbalizer
+        from graphrag_toolkit.byokg_rag.graphstore.graphstore import LocalKGStore
+
+        class Scripted:
+            def generate(self, prompt, system_prompt=None):
+                if '<selected>' in prompt:
+                    return '<selected>\nmascot of\nwon\n</selected>'
+                return '<next-entities>\nFINISH\n</next-entities>'
+        retriever = AgenticRetriever(GTraversal(LocalKGStore(GRAPH)), TripletGVerbalizer(), llm_generator=Scripted())
+        recorder = runner.ExplorationRecorder(retriever)
+        with recorder:
+            context = retriever.retrieve(QUESTION.question, ['Lou Seal'])
+        assert context == ['Lou Seal -> mascot of -> Giants']
+        assert recorder.rounds == [{'steps': 1, 'finished': True, 'pending': False}] and recorder.budget == 3
+
+    @pytest.mark.parametrize('last_relation, last_entities', [
+        ('<selected>\nnot a relation\n</selected>', None),  # the selected relation matches no fact
+        ('<selected>\nwon\n</selected>', 'I cannot tell.'),   # the entity reply names nothing
+        # It names only a node with no outgoing facts, or a name that is no node: the next
+        # step would skip them, so more steps would not have helped.
+        ('<selected>\nwon\n</selected>', '<next-entities>\n2014 World Series\n</next-entities>'),
+        ('<selected>\nwon\n</selected>', '<next-entities>\n- Giants\n</next-entities>'),
+    ])
+    def test_a_round_that_dead_ends_on_its_last_step_is_not_capped(self, last_relation, last_entities):
+        pytest.importorskip('graphrag_toolkit.byokg_rag')
+        from graphrag_toolkit.byokg_rag.graph_retrievers import AgenticRetriever, GTraversal, TripletGVerbalizer
+        from graphrag_toolkit.byokg_rag.graphstore.graphstore import LocalKGStore
+
+        class Scripted:
+            def __init__(self):
+                self.relations = ['<selected>\nmascot of\n</selected>', last_relation]
+                self.entities = ['<next-entities>\nGiants\n</next-entities>', last_entities]
+
+            def generate(self, prompt, system_prompt=None):
+                return self.relations.pop(0) if '<selected>' in prompt else self.entities.pop(0)
+        retriever = AgenticRetriever(GTraversal(LocalKGStore(GRAPH)), TripletGVerbalizer(),
+                                     llm_generator=Scripted(), max_num_iterations=2)
+        recorder = runner.ExplorationRecorder(retriever)
+        with recorder:
+            retriever.retrieve(QUESTION.question, ['Lou Seal'])
+        assert recorder.rounds == [{'steps': 2, 'finished': False, 'pending': False}]
+        base = {'hit': 1, 'vanilla_hit': 0, 'f1': 1.0, 'answer_in_context': True, 'llm_calls': 4, 'latency_s': 1.0,
+                'context_chars': 10, 'predictions': ['a'], 'error': None, 'vanilla_error': None, 'showcase': []}
+        summary = runner.summarize([{**base, 'id': '1', 'exploration': recorder.rounds, 'exploration_budget': 2}], 'hit')
+        assert summary['exploration_capped'] == 0.0
+
+    def test_a_round_stopped_with_an_explorable_name_is_pending(self):
+        pytest.importorskip('graphrag_toolkit.byokg_rag')
+        from graphrag_toolkit.byokg_rag.graph_retrievers import AgenticRetriever, GTraversal, TripletGVerbalizer
+        from graphrag_toolkit.byokg_rag.graphstore.graphstore import LocalKGStore
+
+        class Scripted:
+            def generate(self, prompt, system_prompt=None):
+                return '<selected>\nmascot of\n</selected>' if '<selected>' in prompt else '<next-entities>\nGiants\n</next-entities>'
+        retriever = AgenticRetriever(GTraversal(LocalKGStore(GRAPH)), TripletGVerbalizer(),
+                                     llm_generator=Scripted(), max_num_iterations=1)
+        recorder = runner.ExplorationRecorder(retriever)
+        with recorder:
+            retriever.retrieve(QUESTION.question, ['Lou Seal'])
+        assert recorder.rounds == [{'steps': 1, 'finished': False, 'pending': True}]
+
+    def test_run_question_records_the_rounds(self):
+        engine, counter = _engine()
+        engine.triplet_retriever = FakeAgenticRetriever(EntityResponses(), max_num_iterations=2)
+        query = engine.query
+
+        def exploring_query(q, iterations=2):
+            engine.triplet_retriever.retrieve(q, ['Lou Seal'])
+            return query(q, iterations)
+        engine.query = exploring_query
+        r = runner.run_question(engine, counter, QUESTION, QUESTION.schema, 2, 2)
+        assert (r['exploration'], r['exploration_budget']) == ([{'steps': 2, 'finished': False, 'pending': True}], 2)
+
+
+def test_summary_reports_tokens_and_capped_exploration():
+    base = {'hit': 1, 'vanilla_hit': 0, 'f1': 1.0, 'answer_in_context': True, 'llm_calls': 4, 'latency_s': 1.0,
+            'context_chars': 10, 'predictions': ['a'], 'error': None, 'vanilla_error': None, 'showcase': [],
+            'exploration_budget': 3}
+    records = [{**base, 'id': '1', 'llm_tokens': {'input': 1000, 'output': 100, 'cache_read': 0, 'cache_write': 0},
+                'vanilla_llm_tokens': {'input': 100, 'output': 10, 'cache_read': 0, 'cache_write': 0},
+                'exploration': [{'steps': 3, 'finished': False, 'pending': True},
+                                {'steps': 1, 'finished': True, 'pending': False}]},
+               {**base, 'id': '2', 'llm_tokens': {'input': 3000, 'output': 300, 'cache_read': 0, 'cache_write': 0},
+                'vanilla_llm_tokens': {'input': 300, 'output': 30, 'cache_read': 0, 'cache_write': 0},
+                'exploration': [{'steps': 3, 'finished': False, 'pending': False}]}]  # a dead end, not capped
+    s = runner.summarize(records, 'hit')
+    assert s['llm_tokens_mean'] == {'input': 2000.0, 'output': 200.0, 'cache_read': 0.0, 'cache_write': 0.0}
+    assert s['llm_tokens_total']['input'] == 4400
+    assert (s['exploration_steps_mean'], s['exploration_capped']) == (3.5, 50.0)
+    old = runner.summarize([{k: v for k, v in r.items() if k not in ('llm_tokens', 'vanilla_llm_tokens', 'exploration')}
+                     for r in records], 'hit')
+    assert (old['llm_tokens_mean'], old['llm_tokens_total'], old['exploration_capped']) == (None, None, None)
+
+
+class TestTraversalSteps:
+    @pytest.mark.parametrize('steps', [0, -1, 2.5, True])
+    def test_must_be_a_positive_integer(self, steps):
+        with pytest.raises(ValueError, match='traversal_steps'):
+            runner.validate_traversal_steps(steps)
+
+    def test_build_engine_sets_the_agentic_retrievers_steps(self, monkeypatch):
+        pytest.importorskip('graphrag_toolkit.byokg_rag')
+        from graphrag_toolkit.byokg_rag.llm import bedrock_llms
+        monkeypatch.setattr(bedrock_llms, 'BedrockGenerator', lambda **kw: FakeGenerator())
+        default, _ = runner.build_engine(GRAPH, None, None, False)
+        engine, _ = runner.build_engine(GRAPH, None, None, False, traversal_steps=5)
+        assert (default.triplet_retriever.max_num_iterations, engine.triplet_retriever.max_num_iterations) == (3, 5)
+
+    def test_steps_reach_the_engine_and_split_the_fingerprint(self, tmp_path, monkeypatch):
+        seen = []
+
+        def build(graph, model, region, sbm, parts=None, context_selector=None, split_entity_lines=False,
+                  traversal_steps=None):
+            engine, counter = _engine()
+            engine.triplet_retriever = FakeAgenticRetriever(FakeGenerator(), max_num_iterations=traversal_steps or 3)
+            seen.append(traversal_steps)
+            return engine, counter
+        monkeypatch.setattr(runner, 'build_engine', build)
+        (tmp_path / 'data').mkdir()
+        data = _dataset_on_disk(tmp_path / 'data')
+        five = runner.run_benchmark('webqsp', data, str(tmp_path / 'a'), runs=1, single_best_match='on', traversal_steps=5)
+        default = runner.run_benchmark('webqsp', data, str(tmp_path / 'b'), runs=1, single_best_match='on')
+        assert seen == [5, None]
+        assert (five['provenance']['traversal'], default['provenance']['traversal']) == ({'steps': 5}, {'steps': 3})
+        assert five['config']['traversal_steps'] == 5
+        keys = [r['settings']['single_best_match-on']['per_run'][0]['run_key'] for r in (five, default)]
+        assert keys[0] != keys[1]
+
+    def test_env_and_cli(self, monkeypatch, tmp_path):
+        ran = []
+        monkeypatch.setattr(runner, 'run_benchmark', lambda *a, **k: ran.append(k))
+        runner.main(['--dataset', 'cwq', '--data-dir', str(tmp_path), '--traversal-steps', '5'])
+        assert ran[-1]['traversal_steps'] == 5
+        with pytest.raises(ValueError, match='traversal_steps'):
+            runner.main(['--dataset', 'cwq', '--data-dir', str(tmp_path), '--traversal-steps', '0'])

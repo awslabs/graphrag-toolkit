@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from benchmarks.scripts.integration_test_base import IntegrationTestBase
 from benchmarks.scripts.integration_test_handler import IntegrationTestHandler
+from benchmarks.utils.bedrock_usage import UsageRecordingClient
 from benchmarks.utils.benchmark_env import env_bool, env_int, env_string
 from benchmarks.utils.s3_utils import upload_benchmark_results_to_s3
 from benchmarks.utils.byokg_kgqa import (
@@ -51,18 +52,107 @@ ABORT_IF_FIRST_N_FAIL = 5
 
 
 class CountingGenerator:
-    """Delegates to a BYOKG generator and counts generate() calls per question."""
+    """Delegates to a BYOKG generator and counts generate() calls per question.
 
-    def __init__(self, inner):
+    With usage (the UsageRecordingClient the generator calls), a generate() that
+    returns without one successful Converse call raises: once its retries run out,
+    BedrockGenerator returns failure text rather than an error, and that text would
+    otherwise be scored as an answer.
+    """
+
+    def __init__(self, inner, usage: Optional[UsageRecordingClient] = None):
         self._inner = inner
+        self.usage = usage
         self.calls = 0
 
     def generate(self, *args, **kwargs):
         self.calls += 1
-        return self._inner.generate(*args, **kwargs)
+        before = self.usage.calls if self.usage is not None else None
+        response = self._inner.generate(*args, **kwargs)
+        if self.usage is not None and self.usage.calls == before:
+            raise RuntimeError(f'no successful Bedrock call; the generator returned: {str(response)[:200]!r}')
+        return response
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+
+_NEXT_ENTITIES = re.compile(r'<next-entities>(.*?)</next-entities>', re.DOTALL)
+
+
+class _RoundGenerator:
+    """The retriever's generator for one retrieve() call, counting its steps."""
+
+    def __init__(self, inner, relation_prefix: str, entity_prefix: str, round_: Dict[str, Any], traversal):
+        self._inner, self._relation, self._entity, self._round = inner, relation_prefix, entity_prefix, round_
+        self._traversal = traversal
+
+    def generate(self, prompt, *args, **kwargs):
+        response = self._inner.generate(prompt, *args, **kwargs)
+        if prompt.startswith(self._relation):
+            self._round['steps'] += 1
+            self._round['pending'] = False  # until this step's entity selection names more
+        elif prompt.startswith(self._entity):
+            # Read as AgenticRetriever reads it: FINISH stops the round, other names go next,
+            # and its next step skips names with no outgoing facts (leaves, non-nodes).
+            match = _NEXT_ENTITIES.search(response)
+            names = [line for line in match.group(1).strip().split('\n') if line != ''] if match else []
+            finished = any('FINISH' in name for name in names)
+            self._round['finished'] = self._round['finished'] or finished
+            self._round['pending'] = (bool(names) and not finished
+                                      and bool(self._traversal.one_hop_triplets([n.strip() for n in names])))
+        return response
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class ExplorationRecorder:
+    """Records each AgenticRetriever.retrieve() call, one per round: its exploration
+    steps (relation-selection prompts), whether it ended on FINISH, and whether entities
+    were left to explore when it ended ('pending'), i.e. the step budget stopped it.
+
+    Prompts are told apart by the retriever's own templates, so a prompt edit cannot
+    silently zero the counts. A retriever without them, or without a graph_traversal to
+    tell explorable names apart, records nothing.
+    """
+
+    def __init__(self, retriever):
+        self.retriever = retriever
+        self.rounds: List[Dict[str, Any]] = []
+        prompts = getattr(retriever, 'prompt', None)
+        self.budget = getattr(retriever, 'max_num_iterations', None)
+        self._traversal = getattr(retriever, 'graph_traversal', None)
+        self.enabled = (isinstance(prompts, dict) and self.budget is not None
+                        and callable(getattr(self._traversal, 'one_hop_triplets', None))
+                        and {'relation_selection_prompt', 'entity_selection_prompt'} <= set(prompts))
+        if self.enabled:
+            self._relation = prompts['relation_selection_prompt'].split('{')[0]
+            self._entity = prompts['entity_selection_prompt'].split('{')[0]
+
+    def __enter__(self) -> 'ExplorationRecorder':
+        if self.enabled:
+            self._shadowed = 'retrieve' in vars(self.retriever)
+            self._retrieve = self.retriever.retrieve
+            self.retriever.retrieve = self._recording_retrieve
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self.enabled:
+            if self._shadowed:
+                self.retriever.retrieve = self._retrieve
+            else:
+                del self.retriever.retrieve  # back to the class lookup
+
+    def _recording_retrieve(self, *args, **kwargs):
+        round_ = {'steps': 0, 'finished': False, 'pending': False}
+        self.rounds.append(round_)
+        generator = self.retriever.llm_generator
+        self.retriever.llm_generator = _RoundGenerator(generator, self._relation, self._entity, round_, self._traversal)
+        try:
+            return self._retrieve(*args, **kwargs)
+        finally:
+            self.retriever.llm_generator = generator
 
 
 @dataclass(frozen=True)
@@ -200,18 +290,30 @@ def build_retrieval_parts(graph: Dict[str, Any], retrieval: RetrievalConfig, reg
 
 def build_engine(graph: Dict[str, Any], model: Optional[str], region: Optional[str],
                  single_best_match: bool, parts: Optional[RetrievalParts] = None,
-                 context_selector=None, split_entity_lines: bool = False):
+                 context_selector=None, split_entity_lines: bool = False,
+                 traversal_steps: Optional[int] = None):
     """Engine with library defaults; only the graph store, LLM and any parts under
-    test are supplied."""
+    test are supplied. traversal_steps, when set, replaces the agentic retriever's
+    exploration steps per round (AgenticRetriever.max_num_iterations)."""
     from graphrag_toolkit.byokg_rag.byokg_query_engine import ByoKGQueryEngine
+    from graphrag_toolkit.byokg_rag.config import ByoKGConfig
     from graphrag_toolkit.byokg_rag.graph_connectors import KGLinker
     from graphrag_toolkit.byokg_rag.graph_retrievers import EntityLinker
     from graphrag_toolkit.byokg_rag.graphstore.graphstore import LocalKGStore
     from graphrag_toolkit.byokg_rag.llm.bedrock_llms import BedrockGenerator
 
+    import boto3
+
+    validate_traversal_steps(traversal_steps)
     parts = parts or RetrievalParts()
     store = LocalKGStore(graph)
-    counter = CountingGenerator(BedrockGenerator(model_name=model, region_name=region))
+    # The client BedrockGenerator would build for itself (same region resolution),
+    # wrapped so every Converse call's token usage is kept.
+    client_region = region if region is not None else ByoKGConfig.region_name
+    usage = UsageRecordingClient(lambda: boto3.client(
+        'bedrock-runtime', **({'region_name': client_region} if client_region else {})))
+    counter = CountingGenerator(BedrockGenerator(model_name=model, region_name=region, client=usage),
+                                usage=usage)
     engine = ByoKGQueryEngine(
         graph_store=store, llm_generator=counter, single_best_match=single_best_match,
         entity_linker=EntityLinker(parts.entity_matcher) if parts.entity_matcher else None,
@@ -219,7 +321,17 @@ def build_engine(graph: Dict[str, Any], model: Optional[str], region: Optional[s
         kg_linker=(KGLinker(llm_generator=counter, graph_store=store, split_entity_lines=True)
                    if split_entity_lines else None),
         text_triplet_retriever=parts.text_triplet_retriever, context_selector=context_selector)
+    if traversal_steps is not None:
+        if not hasattr(engine.triplet_retriever, 'max_num_iterations'):
+            raise TypeError(f'traversal_steps needs the agentic triplet retriever, got '
+                            f'{type(engine.triplet_retriever).__name__}')
+        engine.triplet_retriever.max_num_iterations = traversal_steps
     return engine, counter
+
+
+def validate_traversal_steps(steps: Optional[int]) -> None:
+    if steps is not None and (not isinstance(steps, int) or isinstance(steps, bool) or steps < 1):
+        raise ValueError(f'traversal_steps must be a positive integer, got {steps!r}')
 
 
 def _tree_sha256(root: str, suffixes: Sequence[str]) -> str:
@@ -247,16 +359,17 @@ def _file_sha256(path: str) -> str:
 
 # The benchmark's own code: scoring, preprocessing and orchestration. It lives in this
 # repo, not in byokg_rag, so the package hash cannot see a scorer change.
-BENCHMARK_CODE = (os.path.abspath(__file__),
-                  os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'utils',
-                               'byokg_kgqa.py'))
+BENCHMARK_CODE = (os.path.abspath(__file__),) + tuple(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'utils', name)
+    for name in ('byokg_kgqa.py', 'bedrock_usage.py'))
 
 
 def provenance(counter, data_files: Optional[Dict[str, str]] = None,
                retrieval: Optional[RetrievalConfig] = None,
                data_sha256: Optional[Dict[str, str]] = None,
                embedding_dim: Optional[int] = None,
-               answer_selection: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+               answer_selection: Optional[Dict[str, Any]] = None,
+               traversal: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """What produced a result, so two runs can be shown to differ only in the code
     under test.
 
@@ -269,6 +382,7 @@ def provenance(counter, data_files: Optional[Dict[str, str]] = None,
 
     'retrieval' records the optional retrieval changes, and the embedding model only
     when one is in use, so baseline and optimized runs fingerprint differently.
+    'traversal' records the exploration steps per round the engine actually uses.
     data_sha256 skips re-hashing files the caller already hashed.
     """
     git_sha = os.environ.get('GRAPHRAG_TOOLKIT_GIT_SHA')
@@ -298,6 +412,7 @@ def provenance(counter, data_files: Optional[Dict[str, str]] = None,
             'model_name', 'max_new_tokens', 'inference_config', 'reasoning_config', 'max_retries')},
         'retrieval': retrieval_provenance(retrieval or RetrievalConfig(), embedding_dim),
         'answer_selection': answer_selection or answer_selection_provenance(AnswerSelectionConfig(), None),
+        'traversal': traversal or {'steps': None},
     }
 
 
@@ -372,11 +487,16 @@ def run_question(engine, counter: CountingGenerator, question: Question,
     entity_linker.link = recording_link
     if selector is not None:
         selector.select = recording_select
+    exploration = ExplorationRecorder(getattr(engine, 'triplet_retriever', None))
+    usage = getattr(counter, 'usage', None)
     try:
         engine.schema = schema
         counter.calls = 0
+        if usage is not None:
+            usage.reset()
         start = time.monotonic()
-        context = engine.query(question.question, iterations=iterations)
+        with exploration:
+            context = engine.query(question.question, iterations=iterations)
         # answer_prompt is for the KG answer only; the LLM-only answer keeps the default.
         predictions, _ = engine.generate_response(question.question, '\n'.join(context),
                                                   task_prompt=answer_prompt)
@@ -402,6 +522,10 @@ def run_question(engine, counter: CountingGenerator, question: Question,
             else:
                 del selector.select
     record['kg_linker_artifacts'] = artifacts
+    # Tokens of every Converse call the KG path made, errored or not: it was billed.
+    record['llm_tokens'] = usage.snapshot() if usage is not None else None
+    record['exploration'] = exploration.rounds if exploration.enabled else None
+    record['exploration_budget'] = exploration.budget if exploration.enabled else None
     # Mentions and draft answers both seed retrieval, so both count.
     record['linked_seeds'] = list(dict.fromkeys(seeds))
     record['seed_recall'] = seed_recall(question.q_entities, record['linked_seeds'])
@@ -410,12 +534,15 @@ def run_question(engine, counter: CountingGenerator, question: Question,
     # LLM-only baseline, MedQA's H@2 second guess and the showcase gate. Its own try,
     # so a throttle here cannot turn a BYOKG success into a miss; outside the timer
     # and the call count.
+    if usage is not None:
+        usage.reset()
     try:
         record['vanilla_predictions'], _ = engine.generate_response(question.question, '')
         record['vanilla_error'] = None
     except Exception as e:
         logger.exception('question %s: no-KG answer failed', question.id)
         record.update(vanilla_predictions=[], vanilla_error=f'{type(e).__name__}: {e}')
+    record['vanilla_llm_tokens'] = usage.snapshot() if usage is not None else None
 
     record['hit'] = hit(record['predictions'], question.answers)
     record['vanilla_hit'] = hit(record['vanilla_predictions'], question.answers)
@@ -524,7 +651,8 @@ def run_key(question_ids: Sequence[str], single_best_match: bool, iterations: in
                'iterations': iterations, 'inference': prov['inference'],
                'byokg_rag_source': prov['byokg_rag_source_sha256'],
                'benchmark_code': prov['benchmark_code_sha256'], 'data': prov['data_sha256'],
-               'retrieval': prov['retrieval'], 'answer_selection': prov['answer_selection']}
+               'retrieval': prov['retrieval'], 'answer_selection': prov['answer_selection'],
+               'traversal': prov.get('traversal')}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -596,7 +724,8 @@ def run_benchmark(dataset: str, data_dir: str, out: str, limit: Optional[int] = 
                   retrieval: Optional[RetrievalConfig] = None,
                   answer_selection: Optional[AnswerSelectionConfig] = None,
                   before_embeddings: Optional[Callable[[str], None]] = None,
-                  after_embeddings: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+                  after_embeddings: Optional[Callable[[str], None]] = None,
+                  traversal_steps: Optional[int] = None) -> Dict[str, Any]:
     """Run every (single_best_match setting × repeat) and write aggregate.json.
 
     after_run(run_dir, relative_path) is called as each run finishes, so callers can
@@ -608,8 +737,11 @@ def run_benchmark(dataset: str, data_dir: str, out: str, limit: Optional[int] = 
     cached under data_dir/embeddings/<embedding_cache_key>. before_embeddings(cache_dir)
     runs before they are loaded or built (to fetch a shared cache) and
     after_embeddings(cache_dir) once they exist, before any question runs.
+    traversal_steps sets the exploration steps per round (None: the library default);
+    rounds are iterations.
     """
     validate_config(single_best_match, runs, iterations)
+    validate_traversal_steps(traversal_steps)
     retrieval = retrieval or RetrievalConfig()
     spec = DATASETS[dataset]
     data_sha256 = {'questions': _file_sha256(os.path.join(data_dir, spec.questions_file)),
@@ -652,19 +784,22 @@ def run_benchmark(dataset: str, data_dir: str, out: str, limit: Optional[int] = 
               'question_ids': [q.id for q in questions], 'paper_reference': spec.paper_reference,
               'config': {'limit': limit, 'seed': seed, 'runs': runs, 'iterations': iterations,
                          'single_best_match': single_best_match, 'region': region,
-                         'medqa_kg_filter': medqa_kg_filter},
+                         'medqa_kg_filter': medqa_kg_filter, 'traversal_steps': traversal_steps},
               'settings': {}}
     for sbm in settings:
         # Drop the previous engine (and its node index) before building the next.
         engine = counter = None
         engine, counter = build_engine(graph, model, region, sbm, parts, answer.context_selector,
-                                       split_entity_lines=retrieval.split_entity_lines)
+                                       split_entity_lines=retrieval.split_entity_lines,
+                                       traversal_steps=traversal_steps)
         tag = f"single_best_match-{'on' if sbm else 'off'}"
         report['config']['model'] = counter.model_name
         if 'provenance' not in report:  # once: it hashes the byokg-rag package
             report['provenance'] = provenance(
                 counter, retrieval=retrieval, data_sha256=data_sha256, embedding_dim=parts.embedding_dim,
-                answer_selection=answer_selection_provenance(answer_selection, answer.reranker_model))
+                answer_selection=answer_selection_provenance(answer_selection, answer.reranker_model),
+                traversal={'steps': getattr(getattr(engine, 'triplet_retriever', None),
+                                            'max_num_iterations', None)})
         prov = report['provenance']
         key = run_key(report['question_ids'], sbm, iterations, prov)
         summaries = []
@@ -788,8 +923,10 @@ def run_byokg_kgqa_test(handler: IntegrationTestHandler, params: Dict[str, Any],
         runs=env_int('BYOKG_KGQA_RUNS', 3),
         single_best_match=env_string('BYOKG_SINGLE_BEST_MATCH', 'both'),
         iterations=env_int('BYOKG_MAX_ITERATIONS', 2),
+        traversal_steps=env_int('BYOKG_TRAVERSAL_STEPS', None),
     )
     validate_config(config['single_best_match'], config['runs'], config['iterations'])
+    validate_traversal_steps(config['traversal_steps'])
     retrieval = retrieval_from_env()
     answer_selection = answer_selection_from_env()
     fetch_dataset(s3_uri, dataset, data_dir)
@@ -897,6 +1034,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument('--runs', type=int, default=3, help='repeats per setting, for the noise floor')
     p.add_argument('--single-best-match', choices=['off', 'on', 'both'], default='both')
     p.add_argument('--iterations', type=int, default=2, help='retrieval iterations (library default 2)')
+    p.add_argument('--traversal-steps', type=int,
+                   help='exploration steps per retrieval iteration (default: the library default, 3)')
     p.add_argument('--model', help='Bedrock model id (default: ByoKGConfig.llm_model)')
     p.add_argument('--region')
     p.add_argument('--no-medqa-kg-filter', action='store_true',
@@ -924,6 +1063,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     args = parse_args(argv)
     validate_config(args.single_best_match, args.runs, args.iterations)
+    validate_traversal_steps(args.traversal_steps)
     retrieval = RetrievalConfig(text_retrieval=args.text_retrieval,
                                 embedding_linking=args.embedding_linking,
                                 keep_verbatim_names=args.keep_verbatim_names,
@@ -940,7 +1080,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                   medqa_kg_filter=not args.no_medqa_kg_filter, resume=not args.no_resume,
                   retrieval=retrieval, before_embeddings=fetch,
                   answer_selection=AnswerSelectionConfig(enabled=args.answer_selection,
-                                                         max_lines=args.context_max_lines))
+                                                         max_lines=args.context_max_lines),
+                  traversal_steps=args.traversal_steps)
     if args.s3_out:
         _aws('sync', args.out, args.s3_out)
     return 0
