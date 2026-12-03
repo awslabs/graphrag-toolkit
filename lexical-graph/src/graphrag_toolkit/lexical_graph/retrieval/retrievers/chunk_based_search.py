@@ -71,10 +71,10 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
     
     def chunk_based_graph_search(self, chunk_ids:List[str]) -> List[str]:
         """
-        Returns the ids of the statements mentioned in the given chunks, using one
-        graph query for all the chunks. Each chunk contributes at most
-        `intermediate_limit` statements. Each row of the query result holds the
-        chunk id as `nodeId` and a statement id as `l`.
+        Returns the ids of the statements mentioned in the given chunks. One graph
+        query covers all the chunks, and each chunk contributes at most
+        `intermediate_limit` statements. A single chunk id string counts as a list
+        of one.
 
         Args:
             chunk_ids: The ids of the chunks to search from.
@@ -83,28 +83,14 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
             List[str]: The distinct statement ids found for the chunks.
         """
 
-        if not chunk_ids:
-            return []
-
-        statement_id = self.graph_store.node_id("l.statementId")
-
-        cypher = f'''// chunk-based graph search                                  
-        MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
-        WHERE {self.graph_store.node_id("c.chunkId")} IN $chunkIds
-        WITH c, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
-        UNWIND statementIds AS l
-        RETURN {self.graph_store.node_id("c.chunkId")} AS nodeId, l
-        '''
-
-        properties = {
-            'chunkIds': chunk_ids,
-            'statementLimit': self.args.intermediate_limit
-        }
-
-        results = self.graph_store.execute_query(cypher, properties, operation=GraphQueryOperation.SEARCH_BY_CHUNKS)
-
-        return list(dict.fromkeys(r['l'] for r in results))
-
+        return self._statement_ids_by_node(
+            chunk_ids,
+            '// chunk-based graph search',
+            'MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)',
+            'c.chunkId',
+            GraphQueryOperation.SEARCH_BY_CHUNKS,
+            GraphQueryOperation.SEARCH_BY_CHUNK
+        )
 
     def get_start_node_ids(self, query_bundle: QueryBundle) -> List[str]:
         """
@@ -141,10 +127,8 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
         """
         Performs graph search using chunk-based retrieval strategy starting from given node IDs.
 
-        The statements for all the starting chunks are fetched with a single call to
-        `chunk_based_graph_search`, and the results are aggregated into a
-        `SearchResultCollection`. It also logs detailed debug information when debugging
-        is enabled.
+        Fetches the statements for all the starting chunks with one call to
+        `chunk_based_graph_search` and returns them as a `SearchResultCollection`.
 
         Args:
             query_bundle (QueryBundle): An object containing the query parameters and

@@ -140,7 +140,6 @@ class TestEntityNetworkSearch:
         assert '(t:`__Topic__`)' in cypher
         assert 'WITH t, collect(DISTINCT l.statementId)[..$statementLimit]' in cypher
         assert 'RETURN t.topicId AS nodeId, l' in cypher
-        assert 'RETURN t.topicId AS nodeId, l' in cypher
 
     def test_graph_search_chunk_sends_all_chunk_ids_in_one_query(self):
         graph_store, vector_store = _stores(use_chunk_index=True)
@@ -153,7 +152,6 @@ class TestEntityNetworkSearch:
         assert graph_store.execute_query.call_args.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_CHUNKS
         assert '(c:`__Chunk__`)' in cypher
         assert 'WITH c, collect(DISTINCT l.statementId)[..$statementLimit]' in cypher
-        assert 'RETURN c.chunkId AS nodeId, l' in cypher
         assert 'RETURN c.chunkId AS nodeId, l' in cypher
 
     def test_graph_search_skips_query_without_node_ids(self):

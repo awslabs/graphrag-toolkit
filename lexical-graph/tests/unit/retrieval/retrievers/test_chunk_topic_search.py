@@ -5,6 +5,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from llama_index.core.schema import QueryBundle
 
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import chunk_based_search as cb_mod
@@ -15,6 +17,7 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search impo
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.topic_based_search import (
     TopicBasedSearch,
 )
+from graphrag_toolkit.lexical_graph.errors import GraphQueryError
 from graphrag_toolkit.lexical_graph.storage.graph import GraphQueryOperation
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 from graphrag_toolkit.lexical_graph.storage.graph.graph_store import NodeId
@@ -51,9 +54,10 @@ class TestChunkBasedSearch:
         retriever.chunk_based_graph_search(['c1', 'c2', 'c3'])
         assert graph_store.execute_query.call_count == 1
         cypher, parameters = graph_store.execute_query.call_args.args
-        assert parameters == {'chunkIds': ['c1', 'c2', 'c3'], 'statementLimit': 7}
+        assert parameters == {'nodeIds': ['c1', 'c2', 'c3'], 'statementLimit': 7}
         assert graph_store.execute_query.call_args.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_CHUNKS
-        assert 'IN $chunkIds' in cypher
+        assert 'IN $nodeIds' in cypher
+        assert 'RETURN c.chunkId AS nodeId, l' in cypher
 
     def test_chunk_based_graph_search_limits_statements_per_chunk(self):
         """The statement limit must apply to each chunk, not to the whole result."""
@@ -65,14 +69,6 @@ class TestChunkBasedSearch:
         assert 'WITH c, collect(DISTINCT l.statementId)[..$statementLimit]' in cypher
         assert 'LIMIT' not in cypher
 
-    def test_chunk_based_graph_search_returns_chunk_id_with_each_statement_id(self):
-        graph_store, vector_store = _stores()
-        graph_store.execute_query.return_value = []
-        retriever = ChunkBasedSearch(graph_store, vector_store)
-        retriever.chunk_based_graph_search(['c1'])
-        cypher, _ = graph_store.execute_query.call_args.args
-        assert 'RETURN c.chunkId AS nodeId, l' in cypher
-
     def test_chunk_based_graph_search_dedups_statement_ids_across_chunks(self):
         graph_store, vector_store = _stores()
         graph_store.execute_query.return_value = [
@@ -80,6 +76,43 @@ class TestChunkBasedSearch:
         ]
         retriever = ChunkBasedSearch(graph_store, vector_store)
         assert retriever.chunk_based_graph_search(['c1', 'c2']) == ['s1', 's2']
+
+    def test_chunk_based_graph_search_treats_a_string_as_one_chunk_id(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        retriever = ChunkBasedSearch(graph_store, vector_store)
+        retriever.chunk_based_graph_search('c1')
+        _, parameters = graph_store.execute_query.call_args.args
+        assert parameters['nodeIds'] == ['c1']
+
+    def test_chunk_based_graph_search_falls_back_to_one_query_per_chunk(self):
+        """A graph store without the batched operation must get one per-chunk query for each chunk."""
+        graph_store, vector_store = _stores()
+        not_implemented = GraphQueryError('not implemented')
+        not_implemented.__cause__ = NotImplementedError()
+        per_chunk = {'c1': [{'l': 's1'}], 'c2': [{'l': 's1'}, {'l': 's2'}]}
+
+        def execute_query(query, parameters, operation):
+            if operation == GraphQueryOperation.SEARCH_BY_CHUNKS:
+                raise not_implemented
+            return per_chunk[parameters['nodeId']]
+
+        graph_store.execute_query.side_effect = execute_query
+        retriever = ChunkBasedSearch(graph_store, vector_store, intermediate_limit=7)
+        assert retriever.chunk_based_graph_search(['c1', 'c2']) == ['s1', 's2']
+        calls = graph_store.execute_query.call_args_list[1:]
+        assert sorted(call.args[1]['nodeId'] for call in calls) == ['c1', 'c2']
+        assert all(call.args[1]['statementLimit'] == 7 for call in calls)
+        assert all(call.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_CHUNK for call in calls)
+        assert 'WHERE c.chunkId = $nodeId' in calls[0].args[0]
+
+    def test_chunk_based_graph_search_raises_other_query_errors(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.side_effect = GraphQueryError('timeout')
+        retriever = ChunkBasedSearch(graph_store, vector_store)
+        with pytest.raises(GraphQueryError):
+            retriever.chunk_based_graph_search(['c1'])
+        assert graph_store.execute_query.call_count == 1
 
     def test_chunk_based_graph_search_skips_query_without_chunk_ids(self):
         graph_store, vector_store = _stores()

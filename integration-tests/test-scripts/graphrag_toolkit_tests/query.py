@@ -259,9 +259,11 @@ class BatchedStatementSearchQuery(IntegrationTestBase):
                     self.assertEqual(set(batched), set().union(*per_chunk.values()))
 
                 def test_limit_applies_to_each_chunk(self):
-                    """A limit of one returns at most one statement per chunk"""
-                    self.assertGreater(len(batched_limit_one), 0)
+                    """A limit of one must return a statement for every chunk that has statements, and at most one per chunk"""
                     self.assertLessEqual(len(batched_limit_one), len(chunk_ids))
+                    for chunk_id, ids in per_chunk.items():
+                        if ids:
+                            self.assertTrue(ids & set(batched_limit_one), f'no statement returned for chunk {chunk_id}')
 
             handler.run_assertions(BatchedStatementSearchQueryAssertions)
 

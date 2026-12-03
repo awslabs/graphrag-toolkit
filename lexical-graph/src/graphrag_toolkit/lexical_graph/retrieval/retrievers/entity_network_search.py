@@ -62,43 +62,28 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
     def _graph_search(self, node_ids:List[str]) -> List[str]:
         """
         Returns the ids of the statements that belong to the given topics, or that are
-        mentioned in the given chunks, using one graph query for all the nodes. Each
-        node contributes at most `intermediate_limit` statements. Each row of the
-        query result holds the start node id as `nodeId` and a statement id as `l`.
+        mentioned in the given chunks. One graph query covers all the nodes, and each
+        node contributes at most `intermediate_limit` statements.
         """
 
-        if not node_ids:
-            return []
-
-        statement_id = self.graph_store.node_id("l.statementId")
-
         if self.index_name == 'topic':
-            operation = GraphQueryOperation.SEARCH_BY_TOPICS
-            cypher = f'''// topic-based entity network search                                  
-            MATCH (l)-[:`__BELONGS_TO__`]->(t:`__Topic__`)
-            WHERE {self.graph_store.node_id("t.topicId")} IN $nodeIds
-            WITH t, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
-            UNWIND statementIds AS l
-            RETURN {self.graph_store.node_id("t.topicId")} AS nodeId, l
-            '''
-        else:
-            operation = GraphQueryOperation.SEARCH_BY_CHUNKS
-            cypher = f'''// chunk-based entity network search                                  
-            MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
-            WHERE {self.graph_store.node_id("c.chunkId")} IN $nodeIds
-            WITH c, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
-            UNWIND statementIds AS l
-            RETURN {self.graph_store.node_id("c.chunkId")} AS nodeId, l
-            '''
+            return self._statement_ids_by_node(
+                node_ids,
+                '// topic-based entity network search',
+                'MATCH (l)-[:`__BELONGS_TO__`]->(t:`__Topic__`)',
+                't.topicId',
+                GraphQueryOperation.SEARCH_BY_TOPICS,
+                GraphQueryOperation.SEARCH_BY_TOPIC
+            )
+        return self._statement_ids_by_node(
+            node_ids,
+            '// chunk-based entity network search',
+            'MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)',
+            'c.chunkId',
+            GraphQueryOperation.SEARCH_BY_CHUNKS,
+            GraphQueryOperation.SEARCH_BY_CHUNK
+        )
 
-        properties = {
-            'nodeIds': node_ids,
-            'statementLimit': self.args.intermediate_limit
-        }
-
-        results = self.graph_store.execute_query(cypher, properties, operation=operation)
-        return list(dict.fromkeys(r['l'] for r in results))
-    
     def _get_node_ids(self, query_bundle: QueryBundle) -> List[str]:
 
         index_name = self.index_name

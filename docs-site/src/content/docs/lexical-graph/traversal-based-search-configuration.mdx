@@ -272,7 +272,7 @@ Ensures results come from a diverse range of sources. Queries to a vector store 
 
 ##### `num_workers`
  
-Sets the number of threads available for running graph queries in parallel. `ChunkBasedSearch` and `EntityNetworkSearch` fetch their starting statements with one query per search, so this setting does not apply to that step. The default value is `10`.
+Sets the number of threads available for running graph queries in parallel. `ChunkBasedSearch` and `EntityNetworkSearch` fetch their starting statements with one query per search. They use these threads for that step only when the graph store has no batched query, and then run one query per start node. The default value is `10`.
 
 #### Example
 
@@ -295,7 +295,7 @@ If you experience out of memeory issue while running user queries, reduce the `i
 
 If your application requires a large number of search results, you should consider increasing the `intermediate_limit`, `query_limit` and/or `vss_top_k`. Note that increasing these parameters can increase query latencies, and require more memory.
 
-When using the `ChunkBasedSearch` and `EntityNetworkSearch` retrievers, `vss_top_k` affects the number of chunk-based starting points for each retrieval operation. Experiment with reducing `vss_top_k` to determine the optimal balance between the number of starting points (which in turn determine the number of backend graph queries), query latency and accuracy.
+When using the `ChunkBasedSearch` and `EntityNetworkSearch` retrievers, `vss_top_k` sets the number of starting points for each retrieval operation, and all of them go into one graph query. It sets the size of that query and of the statement lookups that follow. Experiment with reducing `vss_top_k` to find the balance between the number of starting points, query latency and accuracy.
 
 ___
 

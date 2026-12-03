@@ -49,7 +49,6 @@ class FakeClient:
         if 'SELECT DISTINCT ?nodeId ?l' in sparql:
             return [
                 {'nodeId': 'node-1', 'l': 'stmt-1'},
-                {'nodeId': 'node-1', 'l': 'stmt-2'},
                 {'nodeId': 'node-2', 'l': 'stmt-2'},
             ]
         if 'SELECT DISTINCT ?l' in sparql:
@@ -194,11 +193,7 @@ def test_search_operations_return_statement_ids(operation, parameters, query_fra
     assert query_fragment in client.queries[0]
 
 
-
 @pytest.mark.parametrize(('operation', 'parameters', 'query_fragment'), [
-    (GraphQueryOperation.SEARCH_BY_CHUNKS,
-     {'chunkIds': ['node-1', 'node-2'], 'statementLimit': 1},
-     'lg:topicMentionedIn ?chunk'),
     (GraphQueryOperation.SEARCH_BY_CHUNKS,
      {'nodeIds': ['node-1', 'node-2'], 'statementLimit': 1},
      'lg:topicMentionedIn ?chunk'),
@@ -214,8 +209,12 @@ def test_search_by_several_nodes_sends_one_query_and_limits_each_node(operation,
         {'nodeId': 'node-2', 'l': 'stmt-2'},
     ]
     assert len(client.queries) == 1
-    assert 'VALUES ?nodeId { "node-1" "node-2" }' in client.queries[0]
-    assert query_fragment in client.queries[0]
+    query = client.queries[0]
+    assert 'VALUES ?nodeId { "node-1" }' in query
+    assert 'VALUES ?nodeId { "node-2" }' in query
+    assert query.count('} LIMIT 1\n') == 2
+    assert query.count('UNION') == 1
+    assert query_fragment in query
 
 
 @pytest.mark.parametrize('operation', [GraphQueryOperation.SEARCH_BY_CHUNKS, GraphQueryOperation.SEARCH_BY_TOPICS])
@@ -223,6 +222,7 @@ def test_search_by_several_nodes_skips_query_without_ids(operation):
     client = FakeClient()
     assert run_query(operation, client, {'nodeIds': [], 'statementLimit': 1}) == []
     assert client.queries == []
+
 
 def test_keyword_lookup_uses_explicit_match_modes():
     exact = FakeClient()

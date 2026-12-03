@@ -7,7 +7,6 @@ from llama_index.core.vector_stores import MetadataFilter
 
 from graphrag_toolkit.lexical_graph import TenantId
 from graphrag_toolkit.lexical_graph.config import SourceIdWidth
-from graphrag_toolkit.lexical_graph.errors import GraphQueryError
 from graphrag_toolkit.lexical_graph.indexing.build.chunk_graph_builder import ChunkGraphBuilder
 from graphrag_toolkit.lexical_graph.indexing.build.graph_batch_client import GraphBatchClient
 from graphrag_toolkit.lexical_graph.indexing.build.source_graph_builder import SourceGraphBuilder
@@ -20,6 +19,7 @@ from graphrag_toolkit.lexical_graph.indexing.source_id_width import (
     record_graph_source_id_width,
 )
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search import ChunkBasedSearch
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.entity_network_search import EntityNetworkSearch
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.retrieval.model import EntityContexts, SearchResultCollection
 from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
@@ -73,7 +73,6 @@ def test_current_builders_and_chunk_search_roundtrip(graph_store):
     }
 
 
-
 def per_node_statement_ids(graph_store, operation, node_ids, limit):
     return {
         node_id: {row['l'] for row in graph_store.execute_query(
@@ -107,16 +106,29 @@ def test_batched_search_limits_statements_per_node(graph_store):
     assert sorted(row['nodeId'] for row in rows) == ['c1', 'c2']
 
 
-def test_chunk_search_on_a_package_without_batched_search_fails_clearly(graph_store, monkeypatch):
-    """A SPARQL package that predates the batched operations must raise, not return no statements."""
+def topic_network_search(store):
+    retriever = EntityNetworkSearch(store, VectorStore())
+    retriever.index_name = 'topic'
+    return retriever._graph_search
+
+
+@pytest.mark.parametrize(('retriever', 'node_ids'), [
+    (lambda store: ChunkBasedSearch(store, VectorStore()).chunk_based_graph_search, ['c1', 'c2']),
+    (topic_network_search, ['t1']),
+])
+def test_search_on_a_package_without_batched_search_falls_back_to_one_query_per_node(
+        graph_store, monkeypatch, retriever, node_ids):
+    """A store that predates the batched operations must still return the statements, one query per node."""
     from graphrag_toolkit_contrib.lexical_graph.storage.graph.sparql import sparql_graph_store
     build_topic(graph_store)
+    expected = retriever(graph_store)(node_ids)
     older_operations = sparql_graph_store.QUERY_OPERATIONS - {
         GraphQueryOperation.SEARCH_BY_CHUNKS, GraphQueryOperation.SEARCH_BY_TOPICS,
     }
     monkeypatch.setattr(sparql_graph_store, 'QUERY_OPERATIONS', older_operations)
-    with pytest.raises(GraphQueryError, match="'search_by_chunks' is not implemented"):
-        ChunkBasedSearch(graph_store, VectorStore()).chunk_based_graph_search(['c1'])
+    assert expected
+    assert sorted(retriever(graph_store)(node_ids)) == sorted(expected)
+
 
 @pytest.mark.parametrize('batch_enabled', [False, True])
 def test_batched_chunk_writes_preserve_text_and_metadata(graph_store, batch_enabled):
