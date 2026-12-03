@@ -62,11 +62,14 @@ graph_store = GraphStoreFactory.for_graph_store(
 )
 ```
 
-Use an `https://` endpoint whenever credentials are set. Basic credentials, URL
-credentials or an `Authorization` header sent to an `http://` endpoint on a host
-other than `localhost` or a loopback address log a warning. The graph store
-masks the `Authorization` header value and any URL password in `repr()` and
-`model_dump()`.
+Use an `https://` endpoint whenever credentials are set. The graph store logs a
+warning when Basic credentials, URL credentials or a credential header go to an
+`http://` endpoint on a host other than `localhost` or a loopback address. A
+credential header is `Cookie` or any header whose name contains `auth`, `token`,
+`secret`, `key`, `password` or `session`. `repr()` and `model_dump()` mask those
+header values and any user info in the endpoint URLs. Supply the headers and
+endpoint credentials again when you rebuild a store from `model_dump()` output,
+because the dump holds only the masked values.
 
 ### Amazon Neptune IAM
 

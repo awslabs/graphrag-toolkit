@@ -38,14 +38,11 @@ from graphrag_toolkit_contrib.lexical_graph.storage.graph.sparql.sparql_updates 
 logger = logging.getLogger(__name__)
 
 _MASKED = '**********'
-
-
-def _is_authorization(name: str) -> bool:
-    return name.lower() == 'authorization'
+_SENSITIVE_HEADER_PARTS = ('auth', 'token', 'secret', 'key', 'password', 'session')
 
 
 def has_authorization_header(headers: Dict[str, str]) -> bool:
-    return any(_is_authorization(name) for name in headers)
+    return any(name.lower() == 'authorization' for name in headers)
 
 
 def _url_has_credentials(url: Optional[str]) -> bool:
@@ -55,24 +52,28 @@ def _url_has_credentials(url: Optional[str]) -> bool:
     return parsed.username is not None or parsed.password is not None
 
 
-def _mask_authorization(headers: Dict[str, str]) -> Dict[str, str]:
-    return {name: _MASKED if _is_authorization(name) else value for name, value in headers.items()}
+def _is_sensitive_header(name: str) -> bool:
+    lowered = name.lower()
+    return lowered == 'cookie' or any(part in lowered for part in _SENSITIVE_HEADER_PARTS)
 
 
-def _mask_url_password(url: Optional[str]) -> Optional[str]:
-    if not url:
-        return url
-    parsed = urlparse(url)
-    if parsed.password is None:
+def _mask_sensitive_headers(headers: Dict[str, str]) -> Dict[str, str]:
+    return {name: _MASKED if _is_sensitive_header(name) else value for name, value in headers.items()}
+
+
+def _mask_url_credentials(url: Optional[str]) -> Optional[str]:
+    parsed = urlparse(url or '')
+    if '@' not in parsed.netloc:
         return url
     hostport = parsed.netloc.rpartition('@')[2]
-    return urlunparse(parsed._replace(netloc=f'{parsed.username}:{_MASKED}@{hostport}'))
+    userinfo = _MASKED if parsed.password is None else f'{parsed.username}:{_MASKED}'
+    return urlunparse(parsed._replace(netloc=f'{userinfo}@{hostport}'))
 
 
 _FIELD_MASKS = {
-    'headers': _mask_authorization,
-    'query_endpoint': _mask_url_password,
-    'update_endpoint': _mask_url_password,
+    'headers': _mask_sensitive_headers,
+    'query_endpoint': _mask_url_credentials,
+    'update_endpoint': _mask_url_credentials,
 }
 
 
@@ -153,7 +154,7 @@ class SPARQLDatabaseClient(GraphStore):
         has_credentials = (
             self.username is not None
             or self.password is not None
-            or has_authorization_header(self.headers)
+            or any(_is_sensitive_header(name) for name in self.headers)
             or any(_url_has_credentials(endpoint) for endpoint in endpoints)
         )
         hosts = {_plain_http_remote_host(endpoint) for endpoint in endpoints} - {None}

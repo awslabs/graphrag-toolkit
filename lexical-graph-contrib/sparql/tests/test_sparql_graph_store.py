@@ -266,17 +266,6 @@ def test_no_plain_http_warning_for_loopback_https_or_no_credentials(caplog, quer
     assert _plain_http_warnings(caplog) == []
 
 
-@pytest.mark.parametrize('header_name', ['Authorization', 'authorization'])
-def test_authorization_header_is_masked_in_repr_and_dumps(header_name):
-    store = _store(headers={header_name: 'Bearer tok-secret', 'X-Trace': 'abc'})
-
-    dumped = store.model_dump()
-    assert dumped['headers'] == {header_name: '**********', 'X-Trace': 'abc'}
-    for text in (repr(store), str(store), store.model_dump_json()):
-        assert 'tok-secret' not in text
-        assert 'abc' in text
-
-
 def test_masking_keeps_the_real_authorization_header_on_requests():
     store = _store(headers={'Authorization': 'Bearer tok-secret'})
     repr(store)
@@ -287,12 +276,45 @@ def test_masking_keeps_the_real_authorization_header_on_requests():
 
 
 @pytest.mark.parametrize('field', ['query_endpoint', 'update_endpoint'])
-def test_endpoint_url_password_is_masked_in_repr_and_dumps(field):
+@pytest.mark.parametrize('url,masked', [
+    ('https://svc:url-secret@ex.test/sparql', 'https://svc:**********@ex.test/sparql'),
+    ('https://url-secret@ex.test/sparql', 'https://**********@ex.test/sparql'),
+])
+def test_endpoint_url_credentials_are_masked_in_repr_and_dumps(field, url, masked):
     endpoints = {'query_endpoint': 'https://ex.test/query'}
-    endpoints[field] = 'https://svc:url-secret@ex.test/sparql'
+    endpoints[field] = url
     store = SPARQLDatabaseClient(**endpoints)
 
-    assert store.model_dump()[field] == 'https://svc:**********@ex.test/sparql'
+    assert store.model_dump()[field] == masked
     for text in (repr(store), str(store), store.model_dump_json()):
         assert 'url-secret' not in text
-    assert getattr(store, field) == 'https://svc:url-secret@ex.test/sparql'
+    assert getattr(store, field) == url
+
+
+@pytest.mark.parametrize('header_name', [
+    'Authorization', 'authorization', 'Proxy-Authorization', 'X-Api-Key', 'api-key',
+    'X-Auth-Token', 'Cookie', 'X-Client-Secret', 'Idempotency-Key',
+])
+def test_sensitive_headers_are_masked_and_warned_on(caplog, header_name):
+    with caplog.at_level(logging.WARNING):
+        store = SPARQLDatabaseClient(query_endpoint='http://ex.test/query',
+                                     headers={header_name: 'hdr-secret', 'X-Trace': 'abc'})
+
+    assert len(_plain_http_warnings(caplog)) == 1
+    assert store.model_dump()['headers'] == {header_name: '**********', 'X-Trace': 'abc'}
+    for text in (repr(store), str(store), store.model_dump_json()):
+        assert 'hdr-secret' not in text
+        assert 'abc' in text
+    assert store.headers[header_name] == 'hdr-secret'
+
+
+def test_store_rebuilt_from_model_dump_holds_masked_secrets():
+    """A store rebuilt from model_dump() must hold the masked values, not the original secrets."""
+    store = SPARQLDatabaseClient(query_endpoint='https://svc:url-secret@ex.test/query',
+                                 headers={'Authorization': 'Bearer tok-secret'})
+
+    dumped = store.model_dump()
+    rebuilt = SPARQLDatabaseClient(query_endpoint=dumped['query_endpoint'], headers=dumped['headers'])
+
+    assert rebuilt.query_endpoint == 'https://svc:**********@ex.test/query'
+    assert rebuilt.headers['Authorization'] == '**********'
