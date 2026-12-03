@@ -31,6 +31,12 @@ class TestTokenize:
         assert tokenize('people.person.place_of_birth') == ['people', 'person', 'place', 'of', 'birth']
         assert tokenize('Jaromír JÁGR') == ['jaromír', 'jágr']
 
+    def test_composed_and_decomposed_accents_match(self):
+        composed, decomposed = 'Caf\u00e9 J\u00c1GR', 'Cafe\u0301 JA\u0301GR'
+        assert composed != decomposed
+        assert tokenize(decomposed) == tokenize(composed) == ['café', 'jágr']
+        assert BM25Index([tokenize(composed)]).top(tokenize(decomposed), 1) == [0]
+
 
 class TestScoring:
     DOCS = [tokenize('Pat LaFontaine award received 1995 Lester Patrick Trophy'),

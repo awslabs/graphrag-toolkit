@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import re
+import unicodedata
 from array import array
 from typing import Iterable, List, Sequence
 
@@ -21,8 +22,9 @@ QUERY_STOPWORDS = frozenset(
 
 
 def tokenize(text: str) -> List[str]:
-    """Lowercased runs of letters or digits: 'award received (1990)' -> ['award', 'received', '1990']."""
-    return _TOKEN.findall(text.casefold())
+    """Lowercased runs of letters or digits: 'award received (1990)' -> ['award', 'received', '1990'].
+    NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one."""
+    return _TOKEN.findall(unicodedata.normalize('NFC', text.casefold()))
 
 
 class BM25Index:

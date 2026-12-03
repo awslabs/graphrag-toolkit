@@ -257,9 +257,12 @@ With `lexical=True` (off by default), BM25 over each triplet's words (letters an
 opaque ids left out) ranks the triplets too, and the two rankings are fused by reciprocal
 rank, each cut at `candidate_depth`. An exact name or year that the embeddings blur, such as
 the 1990 in `award received (1990)`, can then reach the top-k even when the embedding
-ranking cut it off. Ties go to the better embedding rank, and question words such as "who"
-or "the" are not searched. The BM25 index is built in memory with the retriever: about
-20 seconds and 160 MB for 2.3 million triplets.
+ranking cut it off, as long as fewer than `topk` triplets appear in both rankings. At the
+default `rrf_k` of 60, a triplet that only BM25 found never outranks one that both rankings
+found; a smaller `rrf_k` (1 to 5) gives BM25's first results more weight. Ties go to the
+better embedding rank, and question words such as "who" or "the" are not searched. The BM25 index is built in memory with the retriever: for 2.3
+million triplets, about 20 seconds and 160 MB once built, peaking at about 750 MB during
+the build.
 
 ### Context Selector
 

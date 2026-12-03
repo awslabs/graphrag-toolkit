@@ -207,6 +207,26 @@ class TestLexical:
         from graphrag_toolkit.byokg_rag.graph_retrievers.text_triplet_retriever import _triplet_words
         assert _triplet_words(('m.0abc', 'location.location.contains', 'm.0xyz')) == ['location', 'location', 'contains']
 
+    def test_the_index_leaves_out_opaque_ids(self):
+        dense, hybrid = self._pair()
+        opaque = 'm.0abc -> location.location.contains -> m.0xyz'
+        assert dense.retrieve('m.0xyz', topk=1) != [opaque], 'precondition: the embeddings rank it below first'
+        assert hybrid._lexical.top(['0xyz'], 5) == [] and hybrid._lexical.top(['contains'], 5) == [4]
+        assert hybrid.retrieve('m.0xyz', topk=5) == dense.retrieve('m.0xyz', topk=5)
+
+    def test_topk_above_candidate_depth_still_fills_the_top_k(self):
+        _, hybrid = self._pair(AWARDS, candidate_depth=1)
+        assert len(hybrid.retrieve('award 1990', topk=4)) == 4
+        _, hybrid = self._pair(AWARDS, candidate_depth=1, topk=4)
+        assert len(hybrid.retrieve('award 1990')) == 4
+
+    def test_rrf_k_decides_whether_a_lexical_only_hit_beats_shared_triplets(self):
+        from graphrag_toolkit.byokg_rag.graph_retrievers.text_triplet_retriever import _fuse
+        # BM25's first hit (1000) is outside the embedding top 50; 20 other triplets are in both rankings.
+        dense, lexical = list(range(50)), [1000] + list(range(20))
+        assert 1000 not in _fuse(dense, lexical, 10, 60)  # default rrf_k: every shared triplet outranks it
+        assert _fuse(dense, lexical, 10, 1).index(1000) == 2  # rrf_k=1: it comes in just behind the first shared one
+
     def test_reciprocal_rank_fusion(self):
         from graphrag_toolkit.byokg_rag.graph_retrievers.text_triplet_retriever import _fuse
         # 2 is in both rankings; 7 only lexically, yet still reachable; ties go to the dense rank.
