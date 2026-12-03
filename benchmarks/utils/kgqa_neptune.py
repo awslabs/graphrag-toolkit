@@ -56,7 +56,7 @@ def graph_facts(graph: Dict[str, Any]) -> Tuple[List[str], List[Tuple[str, str, 
             for head, relation, tail in value.get('triplets', []):
                 head, tail = _one_line(head), _one_line(tail)
                 nodes.update((head, tail))
-                facts.add((head, relation, tail))
+                facts.add((head, _one_line(relation), tail))
     nodes.update(_one_line(n) for n in graph)  # heads with no facts are still entities
     return sorted(nodes), sorted(facts)
 
@@ -190,8 +190,9 @@ def ensure_loaded(graph: NeptuneGraph, manifest: Dict[str, Any], s3_prefix: str,
             raise RuntimeError(f'graph {graph.graph_id} holds nodes besides the {manifest["dataset"]} load')
     else:
         if not graph.is_empty():
-            raise RuntimeError(f'graph {graph.graph_id} is not empty and holds no KGQA load; the '
-                               f'graph-query baseline needs a graph of its own for each dataset')
+            raise RuntimeError(f'graph {graph.graph_id} is not empty and holds no complete KGQA load: it holds '
+                               f'other data, or an earlier load stopped before its marker. Reset the graph '
+                               f'(delete all its data) or use a graph of its own for each dataset')
         prefix = s3_prefix.rstrip('/')
         graph.load(f'{prefix}/nodes/', region)
         for part in manifest['edge_parts']:

@@ -562,6 +562,14 @@ for setting in BYOKG_TEXT_RETRIEVAL BYOKG_GRAPH_QUERY_AGENT; do
   fi
 done
 
+# Only the neptune-graph env types create the Neptune Analytics graph the baseline loads into;
+# without BYOKG_NEPTUNE_GRAPH it would otherwise fail after the stack is up.
+if [[ "$(printf '%s' "${BYOKG_GRAPH_QUERY_AGENT:-}" | tr '[:upper:]' '[:lower:]')" == true \
+	&& -z "${BYOKG_NEPTUNE_GRAPH:-}" && "$ENV_TYPE" != neptune-graph* ]]; then
+  echo "ERROR: BYOKG_GRAPH_QUERY_AGENT=true needs a neptune-graph env type (got '$ENV_TYPE') or BYOKG_NEPTUNE_GRAPH naming a graph."
+  exit 1
+fi
+
 if [[ -z "$DRY_RUN" ]]; then
 
   validate_model() {

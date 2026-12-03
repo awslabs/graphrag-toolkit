@@ -1641,7 +1641,8 @@ class TestGraphQueryBaselineWiring:
         data.mkdir()
         _dataset_on_disk(data)
         for var, value in {'BYOKG_DATA_S3_URI': 's3://bucket/byokg-data/', 'BYOKG_DATA_DIR': str(data),
-                           'BYOKG_GRAPH_QUERY_AGENT': 'true', 'GRAPH_STORE': 'neptune-graph://g-aaaaaaaaaa'}.items():
+                           'BYOKG_GRAPH_QUERY_AGENT': 'true', 'BYOKG_AGENT_MAX_CALLS': '7',
+                           'GRAPH_STORE': 'neptune-graph://g-aaaaaaaaaa'}.items():
             monkeypatch.setenv(var, value)
         seen = []
         monkeypatch.setattr(runner, 'run_benchmark', lambda *a, **k: seen.append(k) or {'settings': {}, 'provenance': {}})
@@ -1652,6 +1653,7 @@ class TestGraphQueryBaselineWiring:
         assert [k['graph_query_agent'].graph for k in seen] == ['neptune-graph://g-aaaaaaaaaa',
                                                                 'neptune-graph://g-bbbbbbbbbb']
         assert seen[0]['neptune_s3_uri'] == 's3://bucket/byokg-data/'
+        assert all(k['graph_query_agent'].enabled and k['graph_query_agent'].max_calls == 7 for k in seen)
 
 
 class PublishS3:

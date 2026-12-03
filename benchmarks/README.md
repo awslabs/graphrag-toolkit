@@ -329,7 +329,10 @@ is sent, so the harness rejects any query with a write or procedure clause, and 
 run if the graph's node or edge count changed. A query that outruns the server's 60 s read
 timeout is not resent; the model is told it timed out, and the harness cancels it on the
 graph if the notebook role may (`neptune-graph:ListQueries` and `CancelQuery`; otherwise it
-holds a graph worker until the graph's own query timeout). Note that the stack's graph has a public
+holds a graph worker until the graph's own query timeout). The stack's templates grant neither,
+so on stack runs the cancel is off and the harness only logs a warning; add both to the
+notebook role's Neptune Analytics policy to turn it on. A load that stopped partway leaves the
+graph neither empty nor marked, so every rerun is refused until you reset the graph. Note that the stack's graph has a public
 endpoint (IAM-authenticated). For a private one, the notebook needs a VPC and the graph a
 private endpoint.
 

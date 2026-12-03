@@ -39,6 +39,13 @@ class TestExport:
         assert 'Line Break' in nodes and 'Lonely' in nodes
         assert len(facts) == 3, 'the duplicated triplet is one fact'
 
+    def test_a_relation_with_a_line_break_is_one_line_too(self, tmp_path):
+        graph = {'A': {'r': {'triplets': [['A', 'award\nreceived (1995)', 'B']]}}}
+        _, facts = kn.graph_facts(graph)
+        assert facts == [('A', 'award received (1995)', 'B')]
+        kn.export_csv(graph, str(tmp_path), 'cronquestions', SHA, temporal_qualifiers=True)
+        assert _read(tmp_path / 'edges' / 'part-0000' / 'edges.csv')[1] == ['A', 'B', 'award received', '1995', '1995', '1995']
+
     def test_csv_quotes_names_and_marks_completion_last(self, tmp_path, monkeypatch):
         monkeypatch.setattr(kn, 'EDGE_PART_ROWS', 2)
         manifest = kn.export_csv(GRAPH, str(tmp_path), 'cronquestions', SHA, temporal_qualifiers=True)
@@ -120,6 +127,10 @@ class TestLoad:
         client = FakeNeptune(marker=MARKER, empty=False)
         kn.ensure_loaded(_graph(client), MANIFEST, 's3://b/k', 'us-west-2')
         assert not any(q.startswith('CALL') for q in client.queries)
+
+    def test_the_refusal_says_the_graph_needs_resetting(self):
+        with pytest.raises(RuntimeError, match='stopped before its marker. Reset the graph'):
+            kn.ensure_loaded(_graph(FakeNeptune(empty=False)), MANIFEST, 's3://b/k', 'r')
 
     def test_another_kgqa_load_is_refused(self):
         with pytest.raises(RuntimeError, match='holds another KGQA load'):
