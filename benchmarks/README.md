@@ -308,6 +308,34 @@ found the answer or selection dropped it. Replayed on recorded CWQ and WebQSP co
 for 2.2 and 0.8 points of questions, cut the median context by 18% and 9%, and never
 returned more than 40 lines where the full context reached 237.
 
+**LLM + graph-query baseline.** `BYOKG_GRAPH_QUERY_AGENT=true` replaces BYOKG with an LLM
+that answers by querying the graph in Neptune through the official
+[Amazon Neptune MCP server](https://github.com/awslabs/mcp/tree/main/src/amazon-neptune-mcp-server),
+run with `uvx` (pinned to 1.1.1; for a local run, `pip install uv`). It gets the question and the schema BYOKG's KG-Linker gets,
+the same model, Converse API, output cap and throttling retries, and up to
+`BYOKG_AGENT_MAX_CALLS` model calls (default 15, BYOKG's ceiling at its defaults), and
+answers in BYOKG's `<answers>` format, so both arms are scored the same way, with the same
+no-KG answer beside them. The run is one setting
+(`graph-query-agent`); turn off the BYOKG options above for it.
+
+The dataset's graph is exported to openCypher CSV under `<BYOKG_DATA_S3_URI>/neptune/` (once
+per graph file) and loaded with `CALL neptune.load` into the stack's own Neptune Analytics
+graph, or the one `BYOKG_NEPTUNE_GRAPH` names. A marker node records the load, so a rerun
+reuses it. A graph holding anything else is refused rather than cleared, so **run one
+dataset per stack** (`--test benchmark_byokg_kgqa.<Dataset>ByokgKgqa`). CronQuestions'
+relations are loaded without their year suffix, with `start_year`/`end_year`/`qualifier`
+properties, matching the schema BYOKG gives the model. The MCP server runs whatever query it
+is sent, so the harness rejects any query with a write or procedure clause, and fails the
+run if the graph's node or edge count changed. A query that outruns the server's 60 s read
+timeout is not resent; the model is told it timed out, and the harness cancels it on the
+graph if the notebook role may (`neptune-graph:ListQueries` and `CancelQuery`; otherwise it
+holds a graph worker until the graph's own query timeout). The stack's templates grant neither,
+so on stack runs the cancel is off and the harness only logs a warning; add both to the
+notebook role's Neptune Analytics policy to turn it on. A load that stopped partway leaves the
+graph neither empty nor marked, so every rerun is refused until you reset the graph. Note that the stack's graph has a public
+endpoint (IAM-authenticated). For a private one, the notebook needs a VPC and the graph a
+private endpoint.
+
 **Expected runtime and cost.** Questions run one at a time, and each runs once per
 `single_best_match` setting per repeat — 6 times with the defaults. Measured with Claude
 Haiku 4.5 (`TEST_RESPONSE_LLM=us.anthropic.claude-haiku-4-5-20251001-v1:0`): wall clock

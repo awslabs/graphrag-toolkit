@@ -327,7 +327,7 @@ class TestProvenance:
         assert p['inference']['model_name'] == 'fake-model'
         assert set(p) == {'git_sha', 'byokg_rag_source_sha256', 'byokg_rag_prompts_sha256',
                           'benchmark_code_sha256', 'data_sha256', 'inference', 'retrieval', 'answer_selection',
-                          'traversal'}
+                          'traversal', 'graph_query_agent'}
 
     def test_tree_hash_skips_pycache(self, tmp_path):
         (tmp_path / 'm.py').write_text('x = 1')
@@ -1518,3 +1518,221 @@ class TestTraversalSteps:
         assert ran[-1]['traversal_steps'] == 5
         with pytest.raises(ValueError, match='traversal_steps'):
             runner.main(['--dataset', 'cwq', '--data-dir', str(tmp_path), '--traversal-steps', '0'])
+
+
+
+# --- the LLM + graph-query baseline -----------------------------------------------
+
+class TestGraphQueryAgentConfig:
+    def test_off_by_default_and_needs_a_neptune_graph_when_on(self):
+        assert not runner.GraphQueryAgentConfig().enabled
+        with pytest.raises(ValueError, match='neptune-graph://'):
+            runner.GraphQueryAgentConfig(enabled=True, graph='g-0123456789')
+        assert runner.GraphQueryAgentConfig(enabled=True, graph='neptune-graph://g-0123456789').graph_id == 'g-0123456789'
+
+    @pytest.mark.parametrize('field_, value', [('max_calls', 1), ('max_result_chars', 0), ('max_calls', 2.5)])
+    def test_budgets_are_validated(self, field_, value):
+        with pytest.raises(ValueError, match=field_):
+            runner.GraphQueryAgentConfig(**{field_: value})
+
+
+AGENT_ON = runner.GraphQueryAgentConfig(enabled=True, graph='neptune-graph://g-0123456789')
+
+
+class AgentBedrock:
+    """Converse for the baseline's turns (toolConfig present) and the no-KG answer."""
+
+    def __init__(self):
+        self.calls = []
+
+    def converse(self, **kwargs):
+        self.calls.append(kwargs)
+        if 'toolConfig' not in kwargs:
+            return _converse(200, 10)
+        if any('toolResult' in b for b in kwargs['messages'][-1]['content']):
+            return _converse(900, 30, text='<answers>\n2014 World Series\n</answers>')
+        return {'output': {'message': {'role': 'assistant', 'content': [{'toolUse': {
+            'toolUseId': 'tooluse_1', 'name': 'run_opencypher_query',
+            'input': {'query': "MATCH (:Entity {name: 'Giants'})-[:won]->(o) RETURN o.name"}}}]}},
+            'stopReason': 'tool_use', 'usage': {'inputTokens': 800, 'outputTokens': 40, 'totalTokens': 840}}
+
+
+class FakeMcp:
+    started = []
+
+    times_out = False
+
+    def __init__(self, command, env=None, stderr_path=None, **kw):
+        FakeMcp.started.append({'command': command, 'env': env, 'stderr_path': stderr_path})
+        self.server_info, self.calls = {'name': 'awslabs.neptune-mcp-server', 'version': '1.1.1'}, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+    def list_tools(self):
+        return [{'name': 'run_opencypher_query', 'description': 'Executes the provided openCypher against the graph.'}]
+
+    def call_tool(self, name, arguments):
+        self.calls.append(arguments)
+        if self.times_out:
+            from benchmarks.utils.mcp_stdio import McpTimeout
+            raise McpTimeout('tools/call: no response within 120 s')
+        return {'content': [{'type': 'text', 'text': '{\n  "o.name": "2014 World Series"\n}'}], 'isError': False}
+
+
+class FakeLoadedGraph:
+    def __init__(self, counts_after=None):
+        self.counts_after, self.cancelled = counts_after, []
+
+    def counts(self):
+        return self.counts_after or {'nodes': 3, 'edges': 2}
+
+    def cancel(self, query):
+        self.cancelled.append(query)
+        return 1
+
+
+class TestGraphQueryBaselineWiring:
+    @pytest.fixture
+    def baseline(self, tmp_path, monkeypatch):
+        bedrock = AgentBedrock()
+        usage = UsageRecordingClient(lambda: bedrock)
+        generator = BedrockGeneratorLike(usage)
+        generator.max_new_tokens, generator.max_retries = 6000, 4  # not the defaults, so a hard-coded copy shows
+        counter = runner.CountingGenerator(generator, usage=usage)
+        prepared = []
+        monkeypatch.setattr(runner, 'build_engine', lambda *a, **k: (FakeEngine(counter), counter))
+        graph = FakeLoadedGraph()
+        monkeypatch.setattr(runner, 'prepare_neptune_graph', lambda *a: prepared.append(a) or (
+            graph, {'temporal_qualifiers': False, 'graph_sha256': 'ab', 'export_version': 1, 'nodes': 3, 'edges': 2},
+            {'nodes': 3, 'edges': 2}, 'us-west-2'))
+        import benchmarks.utils.mcp_stdio as mcp_stdio
+        FakeMcp.started = []
+        monkeypatch.setattr(mcp_stdio, 'McpStdioClient', FakeMcp)
+        monkeypatch.setattr(FakeMcp, 'times_out', False)
+        (tmp_path / 'data').mkdir()
+        data = _dataset_on_disk(tmp_path / 'data')
+
+        def run(**kw):
+            return runner.run_benchmark('webqsp', data, str(tmp_path / 'out'), runs=1,
+                                        graph_query_agent=AGENT_ON, neptune_s3_uri='s3://bucket/byokg-data/', **kw)
+        return run, bedrock, prepared, graph, tmp_path
+
+    def test_one_setting_scored_like_byokg(self, baseline):
+        run, bedrock, prepared, _, tmp_path = baseline
+        report = run()
+        assert list(report['settings']) == ['graph-query-agent']
+        record = json.loads((tmp_path / 'out' / 'webqsp' / 'graph-query-agent' / 'run1' / 'predictions.jsonl')
+                            .read_text().splitlines()[0])
+        assert (record['predictions'], record['hit'], record['llm_calls'], record['agent_stop']) == (
+            ['2014 World Series'], 1, 2, 'end_turn')
+        assert record['context'] == ['{\n  "o.name": "2014 World Series"\n}'] and record['answer_in_context']
+        assert record['llm_tokens'] == {'input': 1700, 'output': 70, 'cache_read': 0, 'cache_write': 0}
+        assert record['vanilla_llm_tokens']['input'] == 200
+        assert [c['modelId'] for c in bedrock.calls[:2]] == ['fake-model', 'fake-model'], "BYOKG's model"
+        assert prepared[0][-2] == AGENT_ON and prepared[0][4] == 's3://bucket/byokg-data/'
+
+    def test_the_official_server_gets_the_graph_and_region(self, baseline):
+        run, bedrock, _, _, tmp_path = baseline
+        report = run()
+        (started,) = FakeMcp.started
+        assert started['command'][-1] == 'awslabs.amazon-neptune-mcp-server'
+        assert 'awslabs.amazon-neptune-mcp-server==1.1.1' in started['command']
+        assert (started['env']['NEPTUNE_ENDPOINT'], started['env']['AWS_REGION'],
+                started['env']['AWS_MAX_ATTEMPTS']) == ('neptune-graph://g-0123456789', 'us-west-2', '1')
+        assert started['stderr_path'].endswith('graph-query-agent/mcp-server.log')
+        assert report['provenance']['graph_query_agent']['server_info']['version'] == '1.1.1'
+        agent_prov = report['provenance']['graph_query_agent']
+        assert (agent_prov['max_tokens'], agent_prov['max_retries']) == (6000, 4), "BYOKG's generator settings"
+        agent_calls = [c for c in bedrock.calls if 'toolConfig' in c]
+        assert agent_calls and all(c['inferenceConfig'] == {'maxTokens': 6000} for c in agent_calls), 'and used'
+
+    def test_a_timed_out_query_is_cancelled_on_the_graph(self, baseline, monkeypatch):
+        run, _, _, graph, tmp_path = baseline
+        monkeypatch.setattr(FakeMcp, 'times_out', True)
+        run()
+        assert graph.cancelled == ["MATCH (:Entity {name: 'Giants'})-[:won]->(o) RETURN o.name"]
+        record = json.loads((tmp_path / 'out' / 'webqsp' / 'graph-query-agent' / 'run1' / 'predictions.jsonl')
+                            .read_text().splitlines()[0])
+        assert record['error'] is None and record['predictions'] == ['2014 World Series']
+
+    def test_a_graph_changed_during_the_run_fails(self, baseline):
+        run, _, _, graph, _ = baseline
+        graph.counts_after = {'nodes': 3, 'edges': 1}
+        with pytest.raises(RuntimeError, match='changed during the run'):
+            run()
+
+    def test_byokg_options_and_a_missing_prefix_are_refused(self, baseline, tmp_path):
+        run, *_ = baseline
+        with pytest.raises(ValueError, match='BYOKG options off'):
+            run(traversal_steps=5)
+        with pytest.raises(ValueError, match='BYOKG options off'):
+            run(retrieval=runner.RetrievalConfig(keep_verbatim_names=True))
+        (tmp_path / 'd2').mkdir()
+        with pytest.raises(ValueError, match='S3 prefix'):
+            runner.run_benchmark('webqsp', _dataset_on_disk(tmp_path / 'd2'), str(tmp_path / 'o2'),
+                                 graph_query_agent=AGENT_ON)
+
+    def test_stack_uses_its_own_graph_unless_another_is_named(self, monkeypatch, tmp_path):
+        data = tmp_path / 'data'
+        data.mkdir()
+        _dataset_on_disk(data)
+        for var, value in {'BYOKG_DATA_S3_URI': 's3://bucket/byokg-data/', 'BYOKG_DATA_DIR': str(data),
+                           'BYOKG_GRAPH_QUERY_AGENT': 'true', 'BYOKG_AGENT_MAX_CALLS': '7',
+                           'GRAPH_STORE': 'neptune-graph://g-aaaaaaaaaa'}.items():
+            monkeypatch.setenv(var, value)
+        seen = []
+        monkeypatch.setattr(runner, 'run_benchmark', lambda *a, **k: seen.append(k) or {'settings': {}, 'provenance': {}})
+        monkeypatch.setattr(runner, 'upload_benchmark_results_to_s3', lambda *a: None)
+        runner.run_byokg_kgqa_test(FakeHandler(), {}, 'webqsp')
+        monkeypatch.setenv('BYOKG_NEPTUNE_GRAPH', 'neptune-graph://g-bbbbbbbbbb')
+        runner.run_byokg_kgqa_test(FakeHandler(), {}, 'webqsp')
+        assert [k['graph_query_agent'].graph for k in seen] == ['neptune-graph://g-aaaaaaaaaa',
+                                                                'neptune-graph://g-bbbbbbbbbb']
+        assert seen[0]['neptune_s3_uri'] == 's3://bucket/byokg-data/'
+        assert all(k['graph_query_agent'].enabled and k['graph_query_agent'].max_calls == 7 for k in seen)
+
+
+class PublishS3:
+    class exceptions:
+        class NoSuchKey(Exception):
+            pass
+
+    def __init__(self):
+        self.objects, self.uploads = {}, []
+
+    def upload_file(self, filename, bucket, key):
+        with open(filename, 'rb') as f:
+            self.objects[(bucket, key)] = f.read()
+        self.uploads.append(key)
+
+    def get_object(self, Bucket, Key):
+        if (Bucket, Key) not in self.objects:
+            raise self.exceptions.NoSuchKey()
+        import io
+        return {'Body': io.BytesIO(self.objects[(Bucket, Key)])}
+
+
+def test_prepare_exports_once_publishes_once_and_loads(tmp_path, monkeypatch):
+    from benchmarks.tests.test_kgqa_neptune import FakeNeptune
+    s3 = PublishS3()
+    monkeypatch.setattr(runner, '_s3_client', lambda: s3)
+    neptune = FakeNeptune(counts=(3, 2))
+    monkeypatch.setattr(runner, '_neptune_clients', lambda region: ('us-west-2', neptune, neptune))
+    sha = 'cd' * 32
+    graph, manifest, counts, region = runner.prepare_neptune_graph(
+        GRAPH, 'webqsp', sha, str(tmp_path), 's3://bucket/byokg-data', AGENT_ON, None)
+    key = f'{sha[:16]}-v1'
+    assert counts == {'nodes': 3, 'edges': 2} and manifest['temporal_qualifiers'] is False and region == 'us-west-2'
+    assert s3.uploads[-1] == f'byokg-data/neptune/{key}/manifest.json'
+    assert sum(q.startswith('CALL neptune.load') for q in neptune.queries) == 3  # nodes, one edges part, marker
+    # A second stack: the export is published and the graph is loaded, so nothing is redone.
+    loaded = FakeNeptune(marker={'dataset': 'webqsp', 'graph_sha256': sha, 'export_version': 1, 'nodes': 3, 'edges': 2},
+                         empty=False, counts=(3, 2))
+    monkeypatch.setattr(runner, '_neptune_clients', lambda region: ('us-west-2', loaded, loaded))
+    uploads = len(s3.uploads)
+    runner.prepare_neptune_graph(GRAPH, 'webqsp', sha, str(tmp_path), 's3://bucket/byokg-data', AGENT_ON, 'us-west-2')
+    assert len(s3.uploads) == uploads and not any(q.startswith('CALL') for q in loaded.queries)
