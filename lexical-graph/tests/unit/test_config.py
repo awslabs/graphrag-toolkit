@@ -50,8 +50,8 @@ class TestS3ConnectionPoolSizing:
 
         assert client._client_config().max_pool_connections == BOTOCORE_DEFAULT_MAX_POOL_CONNECTIONS
 
-    def test_other_services_keep_the_botocore_defaults(self):
-        assert self._client_for('bedrock', 32)._client_config() is None
+    def test_rds_keeps_the_botocore_defaults(self):
+        assert self._client_for('rds', 32)._client_config() is None
 
     def test_client_is_created_with_the_sized_config(self):
         client = self._client_for('s3', 16)
@@ -62,6 +62,75 @@ class TestS3ConnectionPoolSizing:
 
         passed = session.client.call_args.kwargs['config']
         assert passed.max_pool_connections == 32
+
+
+class TestBedrockThrottleRetries:
+    """The bedrock client must ride out a burst of throttled batch job creations."""
+
+    @staticmethod
+    def _bedrock_client_throttled(times):
+        import boto3
+        import json
+        from botocore.awsrequest import AWSResponse
+
+        config = Mock()
+        config.session = boto3.Session(
+            aws_access_key_id='test', aws_secret_access_key='test', region_name='us-west-2'
+        )
+        client = ResilientClient(config, 'bedrock')
+        calls = []
+
+        class Body:
+            def __init__(self, payload):
+                self.payload = json.dumps(payload).encode()
+
+            def stream(self, **kwargs):
+                yield self.payload
+
+        def respond(request, **kwargs):
+            calls.append(request)
+            if len(calls) <= times:
+                return AWSResponse(
+                    request.url, 429,
+                    {'x-amzn-errortype': 'ThrottlingException', 'content-type': 'application/json'},
+                    Body({'message': 'You have sent too many requests. Wait before trying again.'}),
+                )
+            return AWSResponse(
+                request.url, 200, {'content-type': 'application/json'},
+                Body({'jobArn': 'arn:aws:bedrock:us-west-2:123456789012:model-invocation-job/abc'}),
+            )
+
+        client._client.meta.events.register('before-send.bedrock.CreateModelInvocationJob', respond)
+        return client, calls
+
+    @staticmethod
+    def _create_job(client):
+        return client.create_model_invocation_job(
+            jobName='job',
+            roleArn='arn:aws:iam::123456789012:role/batch',
+            modelId='model',
+            inputDataConfig={'s3InputDataConfig': {'s3Uri': 's3://bucket/in'}},
+            outputDataConfig={'s3OutputDataConfig': {'s3Uri': 's3://bucket/out'}},
+        )
+
+    def test_job_creation_succeeds_after_six_throttles(self):
+        client, calls = self._bedrock_client_throttled(times=6)
+
+        with patch('time.sleep'):
+            response = self._create_job(client)
+
+        assert response['jobArn'].endswith('/abc')
+        assert len(calls) == 7
+
+    def test_job_creation_gives_up_after_ten_attempts(self):
+        from botocore.exceptions import ClientError
+
+        client, calls = self._bedrock_client_throttled(times=10)
+
+        with patch('time.sleep'), pytest.raises(ClientError, match='ThrottlingException'):
+            self._create_job(client)
+
+        assert len(calls) == 10
 
 
 class TestHelperFunctions:
