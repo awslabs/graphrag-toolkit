@@ -79,13 +79,22 @@ class TestIdsAUserSupplies:
     def test_a_user_id_is_rewritten_before_it_is_validated(self, rewrite, user_id):
         validate_id_segment(rewrite(user_id), 'source_id')
 
-    def test_an_id_already_claiming_the_aws_prefix_is_kept_and_rejected(self, rewrite):
-        # Generated ids are hex, so this is an id built by hand.
-        document_id = rewrite('aws:annual report 2024')
-
-        assert document_id == 'aws:annual report 2024'
+    @pytest.mark.parametrize('hand_built_id', [
+        'aws:annual report 2024',
+        'aws:../../etc/x',
+        'aws:docs/handbook',
+    ])
+    def test_an_unsafe_id_claiming_the_aws_prefix_is_rejected_by_the_rewriter(self, rewrite, hand_built_id):
         with pytest.raises(ValueError, match='invalid characters'):
-            validate_id_segment(document_id, 'source_id')
+            rewrite(hand_built_id)
+
+    def test_a_safe_id_claiming_the_aws_prefix_is_kept(self, rewrite):
+        assert rewrite('aws:docs:handbook:2024') == 'aws:docs:handbook:2024'
+
+    def test_a_generated_id_survives_a_second_pass(self, rewrite):
+        generated = rewrite('annual report 2024')
+
+        assert rewrite(generated) == generated
 
 
 class TestIdsThatAreNotIds:
