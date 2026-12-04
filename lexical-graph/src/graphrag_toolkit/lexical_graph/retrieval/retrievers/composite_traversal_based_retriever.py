@@ -4,9 +4,9 @@
 import logging
 import math
 import concurrent.futures
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import repeat
-from typing import List, Type, Optional, Union, Iterator, cast
+from typing import List, Type, Optional, Union, Iterator, Dict, Any, cast
 
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.storage.graph import GraphStore
@@ -37,9 +37,32 @@ class WeightedTraversalBasedRetriever:
             that operates based on traversal logic.
         weight (float): A multiplier to adjust the significance of the retriever's
             results. Defaults to 1.0.
+        retriever_kwargs (Dict[str, Any]): Extra constructor keyword arguments, used only when
+            `retriever` is a class (ignored for an instance). They override the composite's
+            defaults (e.g. `reranker`), but may not set `graph_store`, `vector_store`,
+            `filter_config`, `entity_contexts` or `processor_args`, which the composite always
+            supplies (`processor_args` would replace the weight, reranker and enrich_query settings).
+
+    Raises:
+        TypeError: If `retriever_kwargs` is not a dict.
     """
     retriever:TraversalBasedRetrieverType
     weight:float=1.0
+    retriever_kwargs:Dict[str, Any]=field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.retriever_kwargs, dict):
+            raise TypeError(
+                f"retriever_kwargs for {_retriever_name(self.retriever)} must be a dict, "
+                f"got {type(self.retriever_kwargs).__name__}"
+            )
+
+def _retriever_name(retriever) -> str:
+    return getattr(retriever, '__name__', None) or type(retriever).__name__
+
+# Always supplied by the composite (tenant-wrapped stores, filter_config with versioning, entity_contexts,
+# processor_args: it would replace the composite's weight, reranker and enrich_query settings)
+RESERVED_RETRIEVER_KWARGS = frozenset({'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args'})
 
 DEFAULT_TRAVERSAL_BASED_RETRIEVERS = [
     WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, weight=1.0), 
@@ -161,10 +184,23 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
 
         retrievers = []
 
-        for wr in self.weighted_retrievers:
-            
-            if not isinstance(wr, WeightedTraversalBasedRetriever):
-                wr = WeightedTraversalBasedRetriever(retriever=wr, weight=1.0)
+        weighted_retrievers = [
+            wr if isinstance(wr, WeightedTraversalBasedRetriever) else WeightedTraversalBasedRetriever(retriever=wr, weight=1.0)
+            for wr in self.weighted_retrievers
+        ]
+
+        # Check every entry before building any, on a plain-dict copy that is also the one unpacked later
+        kwargs_by_wr = [dict(wr.retriever_kwargs) for wr in weighted_retrievers]
+        for wr, kwargs in zip(weighted_retrievers, kwargs_by_wr):
+            clash = RESERVED_RETRIEVER_KWARGS & kwargs.keys()
+            if clash and not isinstance(wr.retriever, TraversalBasedBaseRetriever):
+                raise ValueError(
+                    f"retriever_kwargs for {_retriever_name(wr.retriever)} must not set {sorted(clash)}: "
+                    'the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, '
+                    'entity_contexts, processor_args)'
+                )
+
+        for wr, kwargs in zip(weighted_retrievers, kwargs_by_wr):
             
             sub_args = self.args.to_dict()
 
@@ -181,12 +217,14 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
                             # processors=[
                             #     # No processing - just raw results
                             # ],
-                            formatting_processors=[
-                                # No processing - just raw results
-                            ],
                             entity_contexts=self.entity_contexts,
                             filter_config=self.filter_config,
-                            **sub_args
+                            **{
+                                # No processing - just raw results
+                                'formatting_processors': [],
+                                **sub_args,
+                                **kwargs
+                            }
                         ))
 
             retrievers.append(retriever)
