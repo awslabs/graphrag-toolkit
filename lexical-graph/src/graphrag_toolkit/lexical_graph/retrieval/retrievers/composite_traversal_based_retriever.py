@@ -6,7 +6,7 @@ import math
 import concurrent.futures
 from dataclasses import dataclass, field
 from itertools import repeat
-from typing import List, Type, Optional, Union, Iterator, Dict, Any, cast
+from typing import List, Type, Optional, Union, Iterator, Dict, Any
 
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.storage.graph import GraphStore
@@ -15,7 +15,8 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_re
 from graphrag_toolkit.lexical_graph.retrieval.utils.query_decomposition import QueryDecomposition
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.entity_network_search import EntityNetworkSearch
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search import ChunkBasedSearch
-from graphrag_toolkit.lexical_graph.retrieval.model import SearchResultCollection, SearchResult
+from graphrag_toolkit.lexical_graph.retrieval.model import SearchResultCollection
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.search_result_nodes import validate_search_result_node
 
 from llama_index.core.schema import QueryBundle, NodeWithScore
 
@@ -237,8 +238,12 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
                 retrievers,
                 repeat(query_bundle)
             )
-            scored_nodes = sum(scored_node_batches, start=cast(List[NodeWithScore], []))
-            search_results = [SearchResult.model_validate_json(scored_node.node.text) for scored_node in scored_nodes]
+            # executor.map keeps input order, so batch i belongs to retrievers[i]
+            search_results = [
+                validate_search_result_node(scored_node.node, _retriever_name(retriever), index, require_source_object=True)
+                for retriever, batch in zip(retrievers, scored_node_batches)
+                for index, scored_node in enumerate(batch)
+            ]
         
         return SearchResultCollection(results=search_results, entity_contexts=self.entity_contexts)
             
