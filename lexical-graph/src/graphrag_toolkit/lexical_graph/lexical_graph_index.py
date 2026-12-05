@@ -446,6 +446,11 @@ class LexicalGraphIndex():
 
         # If custom stages are provided, use PipelineBuilder
         if config.extraction.stages:
+            if config.extraction.ontology is not None:
+                raise ValueError(
+                    'An ontology cannot be combined with custom extraction stages: the stages '
+                    'path does not apply it. Remove the ontology, or remove the stages to use it.'
+                )
             schema = config.extraction.schema
             builder = PipelineBuilder()
             for stage in config.extraction.stages:

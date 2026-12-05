@@ -170,6 +170,16 @@ class TestCustomPipelineIntegration:
         # Schema should be injected into the topic stage
         assert topic_stage._schema == schema
 
+    def test_from_stages_refuses_an_ontology(self, company_ontology):
+        """A config with custom stages must refuse an ontology rather than drop it."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig(ontology=company_ontology)
+        extraction_config.stages = [LLMPropositionStage(), LLMTopicExtractionStage()]
+
+        with pytest.raises(ValueError, match='ontology'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
 
 class TestLexicalGraphIndex:
 
