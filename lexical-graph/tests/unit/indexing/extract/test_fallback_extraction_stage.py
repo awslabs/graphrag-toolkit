@@ -13,6 +13,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract.stages.fallback_extraction_
 )
 from graphrag_toolkit.lexical_graph.indexing.constants import (
     EXTRACTION_STATUS_KEY,
+    EXTRACTION_ERROR_KEY,
     EXTRACTION_STATUS_FAILED,
     EXTRACTION_STATUS_QUARANTINED,
 )
@@ -141,7 +142,8 @@ class TestFallbackExtractionStageRecovery:
         [result] = transform([node('doc-1')])
 
         assert result.metadata['out'] == 'no-status:doc-1'
-        assert result.metadata.get(EXTRACTION_STATUS_KEY) != EXTRACTION_STATUS_FAILED
+        assert EXTRACTION_STATUS_KEY not in result.metadata
+        assert EXTRACTION_ERROR_KEY not in result.metadata
 
 
 class TestFallbackExtractionStagePerDocumentIsolationInABatch:
@@ -295,3 +297,56 @@ class TestFallbackExtractionStageIsolatesBuiltinStyleStages:
         assert by_text['good-1'].metadata['out'] == 'primary:good-1'
         assert by_text['good-2'].metadata['out'] == 'primary:good-2'
         assert by_text['bad'].metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
+
+
+class FailsAsABatch:
+    """Raises when given more than one node, and drops any node whose text is 'skip'."""
+
+    def __call__(self, nodes, **kwargs):
+        if len(nodes) > 1:
+            raise RuntimeError('batch call failed')
+        kept = [n for n in nodes if n.text != 'skip']
+        for n in kept:
+            n.metadata['out'] = f'per-node:{n.text}'
+        return kept
+
+
+class TestFallbackExtractionTransformBatchRetry:
+
+    def test_a_failed_batch_call_is_logged(self, caplog):
+        """The batch exception must be logged before the per-node retry."""
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.fallback_extraction_stage import (
+            FallbackExtractionTransform,
+        )
+        transform = FallbackExtractionTransform(transforms=[FailsAsABatch()])
+
+        with caplog.at_level('WARNING'):
+            transform([node('a'), node('b')])
+
+        assert 'batch call failed' in caplog.text
+
+    def test_a_node_the_retry_filters_out_is_not_recorded_as_a_failure(self):
+        """A node the per-node retry filters out must not be tagged failed."""
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.fallback_extraction_stage import (
+            FallbackExtractionTransform,
+        )
+        transform = FallbackExtractionTransform(transforms=[FailsAsABatch()])
+
+        result = transform([node('a'), node('skip')])
+
+        assert [n.text for n in result] == ['a']
+        assert EXTRACTION_STATUS_KEY not in result[0].metadata
+
+    def test_a_failed_status_the_node_arrives_with_is_kept(self):
+        """A node that arrives failed must stay failed."""
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.fallback_extraction_stage import (
+            FallbackExtractionTransform,
+        )
+        arrived = node('a')
+        arrived.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
+        identity = lambda nodes, **kw: nodes
+        transform = FallbackExtractionTransform(transforms=[identity, identity])
+
+        [result] = transform([arrived])
+
+        assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
