@@ -486,6 +486,12 @@ class TestBatchTopicExtractorSync:
         assert VOCABULARY_HEADER not in rendered
         assert body['recordId'] == 'chunk-1'
 
+    def test_the_request_body_has_no_unfilled_schema_slot(self, tmp_path):
+        """The batch prompt must not reach Bedrock with a literal {schema_constraints}."""
+        body = self.request_body(tmp_path)
+        rendered = '\n'.join(body['modelInput'])
+        assert '{schema_constraints}' not in rendered
+
     def test_run_non_batch_extractor_forwards_the_block(
         self, tmp_path, company_topic_constraints
     ):

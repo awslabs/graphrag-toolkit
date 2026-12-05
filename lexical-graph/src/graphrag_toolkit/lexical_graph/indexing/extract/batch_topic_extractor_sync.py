@@ -70,7 +70,8 @@ class BatchTopicExtractorSync(BatchExtractorBase):
             PromptTemplate(with_ontology_constraints(self.prompt_template, self.ontology_constraints)), 
             text=text,
             preferred_entity_classifications=format_list(classifications),
-            preferred_topics=format_list(topics)
+            preferred_topics=format_list(topics),
+            schema_constraints=''
         )
         return {
             'recordId': node.node_id,
