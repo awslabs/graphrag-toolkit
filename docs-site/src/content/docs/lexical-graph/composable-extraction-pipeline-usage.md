@@ -1,6 +1,8 @@
-# Composable Extraction Pipeline — Usage Guide
+---
+title: Composable Extraction Pipeline
+---
 
-The composable extraction pipeline lets you customize how the lexical graph extracts entities, relationships, and topics from your documents. Instead of the fixed default pipeline, you define a sequence of **stages** that are validated at build time and composed into a processing pipeline.
+The composable extraction pipeline lets you customize how the lexical graph extracts entities, relationships, and topics from your documents. Instead of the fixed default pipeline, you define a sequence of **stages** that are validated as you add them and composed into a processing pipeline.
 
 ## Quick Start
 
@@ -11,7 +13,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract import (
     PipelineBuilder,
 )
 
-# Build a pipeline identical to the default
+# Build a pipeline with the same two steps as the default
 builder = PipelineBuilder()
 builder.add(LLMPropositionStage())
 builder.add(LLMTopicExtractionStage())
@@ -31,7 +33,7 @@ config = ExtractionConfig.from_stages(
 )
 ```
 
-When `stages` is provided, the pipeline builder validates that each stage's required inputs are satisfied by prior stages' outputs. If not, it raises a `ValueError` at build time — no silent failures at runtime.
+When `stages` is provided, the pipeline builder validates that each stage's required inputs are satisfied by prior stages' outputs. If not, it raises a `ValueError` as each stage is added — no silent failures at runtime.
 
 ## Available Stages
 
