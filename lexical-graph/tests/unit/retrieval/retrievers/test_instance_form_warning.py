@@ -1,0 +1,252 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Warning for retriever instances given to LexicalGraphQueryEngine.for_traversal_based_search
+(unit only, no AWS)."""
+
+import warnings
+from unittest.mock import MagicMock, patch
+
+import pytest
+from llama_index.core.base.base_retriever import BaseRetriever
+from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
+from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
+
+from graphrag_toolkit.lexical_graph.lexical_graph_query_engine import LexicalGraphQueryEngine
+from graphrag_toolkit.lexical_graph.metadata import FilterConfig
+from graphrag_toolkit.lexical_graph.retrieval.model import SearchResult, Source, Statement, Topic, Versioning
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import ExternalRetrieverAdapter
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever import (
+    WeightedTraversalBasedRetriever,
+)
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever import (
+    TraversalBasedBaseRetriever,
+)
+from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
+from graphrag_toolkit.lexical_graph.storage.vector.multi_tenant_vector_store import MultiTenantVectorStore
+from graphrag_toolkit.lexical_graph.storage.vector.read_only_vector_store import ReadOnlyVectorStore
+from graphrag_toolkit.lexical_graph.storage.vector.vector_store import VectorStore
+from graphrag_toolkit.lexical_graph.tenant_id import TenantId
+
+_BASE_MODULE = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever'
+_ENGINE_MODULE = 'graphrag_toolkit.lexical_graph.lexical_graph_query_engine'
+_PREFIX = 'Retriever instance'
+_T1 = TenantId('t1')
+_FILTER = MetadataFilters(filters=[MetadataFilter(key='colour', value='blue', operator=FilterOperator.EQ)])
+
+
+class _Graph(TraversalBasedBaseRetriever):
+    """Real traversal retriever that returns one built-in-shaped SearchResult."""
+
+    def __init__(self, graph_store, vector_store, filter_config=None, entity_contexts=None, **kwargs):
+        super().__init__(graph_store=graph_store, vector_store=vector_store, filter_config=filter_config,
+                         entity_contexts=entity_contexts, **kwargs)
+
+    def get_start_node_ids(self, query_bundle):
+        return []
+
+    def do_graph_search(self, query_bundle, start_node_ids):
+        raise NotImplementedError
+
+    def _retrieve(self, query_bundle):
+        result = SearchResult(
+            source=Source(sourceId='doc', metadata={}, versioning=Versioning()),
+            topics=[Topic(topic='t', topicId='t1', statements=[Statement(statement='s', score=1.0)])],
+        )
+        return [NodeWithScore(node=TextNode(text=result.model_dump_json()), score=1.0)]
+
+
+class _Plain(BaseRetriever):
+    def _retrieve(self, query_bundle):
+        return []
+
+
+@pytest.fixture(autouse=True)
+def _offline():
+    with patch(f'{_ENGINE_MODULE}.LLMCache', autospec=True), \
+         patch(f'{_ENGINE_MODULE}.to_embedded_query', side_effect=lambda q, _model: q), \
+         patch(f'{_BASE_MODULE}.ChunkStoreFactory'), \
+         patch.object(TraversalBasedBaseRetriever, '_init'), \
+         patch('graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever.QueryDecomposition'):
+        yield
+
+
+def _instance(filter_config=None, tenant=None, graph_tenant=None, vector_tenant=None, **kwargs):
+    """A _Graph built by hand. graph_tenant / vector_tenant wrap that store for a tenant."""
+    graph_store, vector_store = DummyGraphStore(), VectorStore()
+    if graph_tenant:
+        graph_store = MultiTenantGraphStore.wrap(graph_store, graph_tenant)
+    if vector_tenant:
+        vector_store = ReadOnlyVectorStore.wrap(MultiTenantVectorStore.wrap(vector_store, vector_tenant))
+    return _Graph(graph_store, vector_store, filter_config=filter_config or FilterConfig(), **kwargs)
+
+
+def _build(retrievers, tenant_id=None, versioning=False, filter_config=None):
+    """Build the engine; return (engine, instance warnings, filename of the first warning)."""
+    prompt_provider = MagicMock()
+    prompt_provider.get_system_prompt.return_value = 'system'
+    prompt_provider.get_user_prompt.return_value = 'user'
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        engine = LexicalGraphQueryEngine.for_traversal_based_search(
+            DummyGraphStore(), VectorStore(), tenant_id=tenant_id, retrievers=retrievers,
+            versioning=versioning, filter_config=filter_config, prompt_provider=prompt_provider)
+    ours = [w for w in caught if issubclass(w.category, UserWarning) and str(w.message).startswith(_PREFIX)]
+    return engine, ours
+
+
+def _warned(retrievers, **kwargs):
+    return [str(w.message) for w in _build(retrievers, **kwargs)[1]]
+
+
+# 1
+@pytest.mark.parametrize('entry', [
+    _Graph,
+    WeightedTraversalBasedRetriever(retriever=_Graph, weight=2.0),
+    WeightedTraversalBasedRetriever(retriever=_Graph, retriever_kwargs={'x': 1}),
+])
+def test_class_form_never_warns(entry):
+    assert _warned([entry], tenant_id='t1', versioning=True) == []
+
+
+# 2
+def test_default_tenant_raw_stores_same_filter_does_not_warn():
+    assert _warned([_instance()]) == []
+
+
+# 3
+def test_other_tenant_raw_stores_warns_once_at_the_callers_line():
+    _, caught = _build([_instance()], tenant_id='t1')
+    assert len(caught) == 1
+    message = str(caught[0].message)
+    assert message.startswith('Retriever instance _Graph is used as is: ')
+    assert "not tenant-scoped for tenant 't1'" in message
+    assert 'Pass the class instead: WeightedTraversalBasedRetriever(retriever=_Graph' in message
+    assert caught[0].filename == __file__
+
+
+# 4
+class TestHandWrapped:
+    def test_wrapped_for_the_same_tenant_does_not_warn(self):
+        assert _warned([_instance(graph_tenant=_T1, vector_tenant=_T1)], tenant_id='t1') == []
+
+    def test_wrapped_for_another_tenant_warns(self):
+        other = TenantId('t2')
+        assert len(_warned([_instance(graph_tenant=other, vector_tenant=other)], tenant_id='t1')) == 1
+
+    def test_graph_for_another_tenant_vector_for_the_right_one_warns(self):
+        assert len(_warned([_instance(graph_tenant=TenantId('t2'), vector_tenant=_T1)], tenant_id='t1')) == 1
+
+    def test_vector_for_another_tenant_graph_for_the_right_one_warns(self):
+        assert len(_warned([_instance(graph_tenant=_T1, vector_tenant=TenantId('t2'))], tenant_id='t1')) == 1
+
+    def test_only_the_vector_store_wrapped_warns(self):
+        assert len(_warned([_instance(vector_tenant=_T1)], tenant_id='t1')) == 1
+
+    def test_only_the_graph_store_wrapped_warns(self):
+        assert len(_warned([_instance(graph_tenant=_T1)], tenant_id='t1')) == 1
+
+
+# 5
+def test_versioning_on_warns_about_the_filter_even_for_the_default_tenant():
+    messages = _warned([_instance()], versioning=True)
+    assert len(messages) == 1
+    assert 'filter_config is not the engine' in messages[0]
+    assert 'tenant-scoped' not in messages[0]
+
+
+# 6
+class TestFilter:
+    def test_different_filter_warns(self):
+        assert len(_warned([_instance()], filter_config=FilterConfig(source_filters=_FILTER))) == 1
+
+    def test_equal_filter_in_a_separate_object_does_not_warn(self):
+        engine_fc = FilterConfig(source_filters=_FILTER)
+        instance_fc = FilterConfig(source_filters=_FILTER.model_copy(deep=True))
+        assert instance_fc.source_filters is not engine_fc.source_filters
+        assert _warned([_instance(filter_config=instance_fc)], filter_config=engine_fc) == []
+
+    def test_same_object_does_not_warn(self):
+        fc = FilterConfig(source_filters=_FILTER)
+        assert _warned([_instance(filter_config=fc)], filter_config=fc) == []
+
+
+# 7
+class TestNonTraversalInstances:
+    @pytest.mark.parametrize('make', [lambda: _Plain(), lambda: ExternalRetrieverAdapter(_Plain())])
+    def test_plain_instance_does_not_warn_even_with_tenant_and_versioning(self, make):
+        assert _warned([make()], tenant_id='t1', versioning=True) == []
+
+    def test_weight_warns_with_the_non_traversal_ending(self):
+        messages = _warned([WeightedTraversalBasedRetriever(retriever=_Plain(), weight=2.0)])
+        assert len(messages) == 1
+        assert 'weight 2.0 is ignored' in messages[0]
+        assert messages[0].endswith('Weight and retriever_kwargs apply only to retriever classes.')
+
+    def test_kwargs_warn(self):
+        messages = _warned([WeightedTraversalBasedRetriever(retriever=_Plain(), retriever_kwargs={'a': 1})])
+        assert len(messages) == 1 and 'retriever_kwargs are ignored' in messages[0]
+
+
+# 8
+def test_one_warning_per_instance_with_reasons_in_order():
+    wr = WeightedTraversalBasedRetriever(retriever=_instance(), weight=3.0, retriever_kwargs={'a': 1})
+    messages = _warned([wr], tenant_id='t1', versioning=True)
+    assert len(messages) == 1
+    m = messages[0]
+    positions = [m.index(x) for x in ('tenant-scoped', 'filter_config', 'weight 3.0', 'retriever_kwargs')]
+    assert positions == sorted(positions)
+
+
+def test_two_bad_instances_give_two_warnings_each_with_its_own_class():
+    wr = WeightedTraversalBasedRetriever(retriever=_Plain(), weight=2.0)
+    messages = _warned([wr, WeightedTraversalBasedRetriever(retriever=_instance(), weight=2.0)])
+    assert len(messages) == 2
+    assert messages[0].startswith('Retriever instance _Plain') and messages[1].startswith('Retriever instance _Graph')
+
+
+# 9
+def test_warns_once_per_build_not_per_query():
+    engine, caught = _build([_instance()], tenant_id='t1')
+    assert len(caught) == 1
+    with warnings.catch_warnings(record=True) as later:
+        warnings.simplefilter('always')
+        engine.retrieve(QueryBundle('q'))
+        engine.retrieve(QueryBundle('q'))
+    assert [w for w in later if str(w.message).startswith(_PREFIX)] == []
+
+
+# 10
+def test_no_retrievers_or_bare_classes_do_not_warn():
+    assert _warned(None) == []
+    assert _warned([_Graph, _Graph], tenant_id='t1') == []
+
+
+# 11
+def test_plain_constructor_does_not_warn():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        LexicalGraphQueryEngine(DummyGraphStore(), VectorStore(), retriever=_instance(), tenant_id='t1')
+    assert [w for w in caught if str(w.message).startswith(_PREFIX)] == []
+
+
+# 12
+def test_message_holds_no_filter_value_or_store_attribute():
+    secret = MetadataFilters(filters=[MetadataFilter(key='k', value='SECRET-MARKER', operator=FilterOperator.EQ)])
+    instance = _instance()
+    instance.secret_attr = 'SECRET-MARKER'
+    messages = _warned([instance], tenant_id='t1', filter_config=FilterConfig(source_filters=secret))
+    assert len(messages) == 1 and 'SECRET-MARKER' not in messages[0]
+
+
+# 13
+def test_warning_does_not_change_results():
+    def run(action):
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter(action)
+            engine = LexicalGraphQueryEngine.for_traversal_based_search(
+                DummyGraphStore(), VectorStore(), tenant_id='t1', retrievers=[_instance()],
+                prompt_provider=MagicMock())
+        return [n.node.text for n in engine.retrieve(QueryBundle('q'))]
+    assert run('always') == run('ignore')

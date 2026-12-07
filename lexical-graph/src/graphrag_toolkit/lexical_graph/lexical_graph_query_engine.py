@@ -5,6 +5,7 @@ import json
 import yaml
 import logging
 import time
+import warnings
 from json2xml import json2xml
 from typing import Optional, List, Type, Union
 
@@ -14,7 +15,7 @@ from graphrag_toolkit.lexical_graph.tenant_id import TenantIdType, to_tenant_id
 from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.utils import LLMCache, LLMCacheType
 from graphrag_toolkit.lexical_graph.retrieval.post_processors.bedrock_context_format import BedrockContextFormat
-from graphrag_toolkit.lexical_graph.retrieval.retrievers import CompositeTraversalBasedRetriever, WeightedTraversalBasedRetrieverType, QueryModeRetriever
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import CompositeTraversalBasedRetriever, WeightedTraversalBasedRetriever, WeightedTraversalBasedRetrieverType, QueryModeRetriever, TraversalBasedBaseRetriever
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.deprecated import (
     SemanticGuidedRetriever, SemanticGuidedRetrieverType,
     StatementCosineSimilaritySearch, KeywordRankingSearch, SemanticBeamGraphSearch,
@@ -44,6 +45,48 @@ logger = logging.getLogger(__name__)
 RetrieverType = Union[BaseRetriever, Type[BaseRetriever]]
 PostProcessorsType = Union[BaseNodePostprocessor, List[BaseNodePostprocessor]]
 VersioningType = Union[bool, VersioningConfig]
+
+
+def _warn_on_unapplied_instance_settings(retrievers, tenant_id, filter_config):
+    """Warn about each retriever instance whose stores, filter_config, weight or retriever_kwargs are not applied.
+
+    One warning per instance per call; Python shows the same text once per call line per process.
+
+    An instance is used as is. Advice only: never raises, never changes behavior. The store check compares
+    the tenant of the wrappers only, not the database behind them: a guard rail, not proof of isolation.
+    """
+    for entry in retrievers or []:
+        wr = entry if isinstance(entry, WeightedTraversalBasedRetriever) else WeightedTraversalBasedRetriever(retriever=entry)
+        instance = wr.retriever
+        if not isinstance(instance, BaseRetriever):
+            continue
+        name = type(instance).__name__
+        is_traversal = isinstance(instance, TraversalBasedBaseRetriever)
+        reasons = []
+        if is_traversal:
+            # the default tenant needs no wrapping: its graph wrapper does not rewrite queries
+            if not tenant_id.is_default_tenant() and not _is_scoped_to(instance, tenant_id):
+                reasons.append(f"it is not tenant-scoped for tenant '{tenant_id.value}'")
+            if instance.filter_config.source_filters != filter_config.source_filters:
+                reasons.append("its filter_config is not the engine's, so versioning and filters apply only after retrieval")
+        if wr.weight != 1.0:
+            reasons.append(f'weight {wr.weight} is ignored')
+        if wr.retriever_kwargs:
+            reasons.append('retriever_kwargs are ignored')
+        if not reasons:
+            continue
+        ending = (f'Pass the class instead: WeightedTraversalBasedRetriever(retriever={name}, retriever_kwargs={{...}}).'
+                  if is_traversal else 'Weight and retriever_kwargs apply only to retriever classes.')
+        # stacklevel 3: the caller of for_traversal_based_search
+        warnings.warn(f"Retriever instance {name} is used as is: {'; '.join(reasons)}. {ending}", UserWarning, stacklevel=3)
+
+
+def _is_scoped_to(instance, tenant_id) -> bool:
+    graph_store, vector_store = instance.graph_store, instance.vector_store
+    if isinstance(vector_store, ReadOnlyVectorStore):
+        vector_store = vector_store.inner
+    return (isinstance(graph_store, MultiTenantGraphStore) and graph_store.tenant_id == tenant_id
+            and isinstance(vector_store, MultiTenantVectorStore) and vector_store.tenant_id == tenant_id)
 
 
 class LexicalGraphQueryEngine(BaseQueryEngine):
@@ -108,6 +151,7 @@ class LexicalGraphQueryEngine(BaseQueryEngine):
 
         filter_config = filter_config or FilterConfig()
         filter_config = versioning_config.apply(filter_config)
+        _warn_on_unapplied_instance_settings(retrievers, tenant_id, filter_config)
         
         graph_store =  MultiTenantGraphStore.wrap(
             GraphStoreFactory.for_graph_store(graph_store), 

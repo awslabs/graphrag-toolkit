@@ -18,24 +18,28 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search impo
 from graphrag_toolkit.lexical_graph.retrieval.model import SearchResultCollection
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.search_result_nodes import validate_search_result_node
 
+from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.schema import QueryBundle, NodeWithScore
 
 logger = logging.getLogger(__name__)
 
-TraversalBasedRetrieverType = Union[TraversalBasedBaseRetriever, Type[TraversalBasedBaseRetriever]]
+# An instance may be any BaseRetriever; a class must be a traversal retriever (it is built with graph arguments)
+TraversalBasedRetrieverType = Union[BaseRetriever, Type[TraversalBasedBaseRetriever]]
 
 @dataclass
 class WeightedTraversalBasedRetriever:
     """
-    A retriever class that assigns a weight to a traversal-based retriever.
+    A retriever class that assigns a weight to a retriever.
 
-    This class is used to assign a specific weight to a `TraversalBasedRetrieverType` instance.
+    This class is used to assign a specific weight to a `TraversalBasedRetrieverType`: a class of
+    traversal-based retriever, or an instance of any `BaseRetriever`. An instance must return nodes
+    whose text is a `SearchResult` JSON string.
     It is helpful when combining multiple retrievers with varied importance levels.
     The `weight` attribute enables flexible scoring adjustments for a retriever's results.
 
     Attributes:
-        retriever (TraversalBasedRetrieverType): An instance of the retrieval mechanism
-            that operates based on traversal logic.
+        retriever (TraversalBasedRetrieverType): A traversal-based retriever class, or an
+            instance of any `BaseRetriever` (used as is).
         weight (float): A multiplier to adjust the significance of the retriever's
             results. Defaults to 1.0.
         retriever_kwargs (Dict[str, Any]): Extra constructor keyword arguments, used only when
@@ -70,7 +74,7 @@ DEFAULT_TRAVERSAL_BASED_RETRIEVERS = [
     WeightedTraversalBasedRetriever(retriever=EntityNetworkSearch, weight=1.0)
 ]
 
-WeightedTraversalBasedRetrieverType = Union[WeightedTraversalBasedRetriever, TraversalBasedBaseRetriever, Type[TraversalBasedBaseRetriever]]
+WeightedTraversalBasedRetrieverType = Union[WeightedTraversalBasedRetriever, BaseRetriever, Type[TraversalBasedBaseRetriever]]
 
 class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
     """
@@ -86,7 +90,8 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
     Attributes:
         query_decomposition (QueryDecomposition): Mechanism for decomposing queries into subqueries.
         weighted_retrievers (List[WeightedTraversalBasedRetrieverType]): A list of retrievers with
-            associated weights for weighted retrievals.
+            associated weights for weighted retrievals. An entry may be a traversal-based class or an
+            instance of any `BaseRetriever` (used as is; its nodes must hold SearchResult JSON).
     """
     def __init__(self, 
                  graph_store:GraphStore, 
@@ -194,7 +199,7 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
         kwargs_by_wr = [dict(wr.retriever_kwargs) for wr in weighted_retrievers]
         for wr, kwargs in zip(weighted_retrievers, kwargs_by_wr):
             clash = RESERVED_RETRIEVER_KWARGS & kwargs.keys()
-            if clash and not isinstance(wr.retriever, TraversalBasedBaseRetriever):
+            if clash and not isinstance(wr.retriever, BaseRetriever):
                 raise ValueError(
                     f"retriever_kwargs for {_retriever_name(wr.retriever)} must not set {sorted(clash)}: "
                     'the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, '
@@ -211,7 +216,7 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
             sub_args['reranker'] = 'tfidf'
             sub_args['enrich_query'] = False
 
-            retriever = (wr.retriever if isinstance(wr.retriever, TraversalBasedBaseRetriever) 
+            retriever = (wr.retriever if isinstance(wr.retriever, BaseRetriever) 
                          else wr.retriever(
                             self.graph_store, 
                             self.vector_store,
