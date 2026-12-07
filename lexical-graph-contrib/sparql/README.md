@@ -81,9 +81,9 @@ warning when Basic credentials, URL credentials or a credential header go to an
 credential header is any header other than `Accept`, `Accept-Charset`,
 `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Type` and
 `User-Agent`. `repr()`, `str()`, `model_dump()` and `model_dump_json()` mask
-credential header values and any user info in the endpoint URLs. Supply the
-headers and endpoint credentials again when you rebuild a store from `model_dump()` output,
-because the dump holds only the masked values.
+credential header values and any user info in the endpoint URLs. Building a
+store from `model_dump()` output raises a `ValueError` that names each masked
+value; supply those headers and credentials again.
 
 ## Amazon Neptune with IAM
 
