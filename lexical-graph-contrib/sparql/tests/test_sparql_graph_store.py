@@ -3,6 +3,7 @@
 
 """Unit tests for SPARQL operation dispatch and lifecycle (no server)."""
 
+import json
 import logging
 
 import pytest
@@ -321,13 +322,17 @@ def test_headers_outside_the_non_credential_list_are_masked_and_warned_on(caplog
     assert store.headers[header_name] == 'hdr-secret'
 
 
-def test_store_rebuilt_from_model_dump_holds_masked_secrets():
-    """A store rebuilt from model_dump() must hold the masked values, not the original secrets."""
-    store = SPARQLDatabaseClient(query_endpoint='https://svc:url-secret@ex.test/query',
-                                 headers={'Authorization': 'Bearer tok-secret'})
+@pytest.mark.parametrize('kwargs,field', [
+    ({'headers': {'Authorization': 'Bearer tok-secret'}}, 'Authorization'),
+    ({'query_endpoint': 'https://svc:url-secret@ex.test/query'}, 'query_endpoint'),
+    ({'query_endpoint': 'https://url-secret@ex.test/query'}, 'query_endpoint'),
+    ({'update_endpoint': 'https://svc:url-secret@ex.test/update'}, 'update_endpoint'),
+    ({'username': 'u', 'password': 'pw-secret'}, 'password'),
+])
+def test_a_store_rebuilt_from_a_masked_dump_is_rejected(kwargs, field):
+    """A store built from a masked dump must raise a ValueError naming the masked field."""
+    store = SPARQLDatabaseClient(**{'query_endpoint': 'https://ex.test/query', **kwargs})
+    dumped = json.loads(store.model_dump_json())
 
-    dumped = store.model_dump()
-    rebuilt = SPARQLDatabaseClient(query_endpoint=dumped['query_endpoint'], headers=dumped['headers'])
-
-    assert rebuilt.query_endpoint == 'https://svc:**********@ex.test/query'
-    assert rebuilt.headers['Authorization'] == '**********'
+    with pytest.raises(ValueError, match=f'{field}.*masked dump.*supplied again'):
+        SPARQLDatabaseClient(**{k: v for k, v in dumped.items() if k in kwargs or k == 'query_endpoint'})

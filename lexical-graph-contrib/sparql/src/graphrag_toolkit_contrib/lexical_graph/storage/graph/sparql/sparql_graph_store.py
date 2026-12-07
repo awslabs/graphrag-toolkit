@@ -153,6 +153,17 @@ class SPARQLDatabaseClient(GraphStore):
                 )
 
         endpoints = (self.query_endpoint, self.update_endpoint)
+        masked = [name for name, value in self.headers.items() if value == _MASKED]
+        masked += [field for field, endpoint in zip(('query_endpoint', 'update_endpoint'), endpoints)
+                   if _MASKED in (urlparse(endpoint or '').username, urlparse(endpoint or '').password)]
+        if self.password is not None and self.password.get_secret_value() == _MASKED:
+            masked.append('password')
+        if masked:
+            raise ValueError(
+                f'{", ".join(masked)} holds the placeholder from a masked dump; '
+                'the real value must be supplied again'
+            )
+
         has_credentials = (
             self.username is not None
             or self.password is not None
@@ -162,7 +173,7 @@ class SPARQLDatabaseClient(GraphStore):
         hosts = {_plain_http_remote_host(endpoint) for endpoint in endpoints} - {None}
         if has_credentials and hosts:
             logger.warning(
-                'SPARQL credentials will be sent over plain HTTP; use an HTTPS endpoint '
+                'Credentials or custom headers will be sent over plain HTTP; use an HTTPS endpoint '
                 '[hosts: %s]',
                 ', '.join(sorted(hosts)),
             )
