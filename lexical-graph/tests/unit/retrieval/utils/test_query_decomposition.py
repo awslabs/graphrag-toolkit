@@ -146,9 +146,9 @@ class TestMaxSubqueriesValidation:
             max_subqueries=max_subqueries,
         )
 
-    @pytest.mark.parametrize('value', [0, -1, 1.5, '2', None, True])
+    @pytest.mark.parametrize('value', [0, -1, 1.5, float('nan'), None, True, '', 'two', '0', '-1', '1.5'])
     def test_invalid_max_subqueries_raises(self, value):
-        """max_subqueries must be an int of at least 1, and the error must name the value."""
+        """max_subqueries must be a whole number of at least 1, and the error must name the value."""
         with pytest.raises(ValueError) as exc_info:
             self._build(value)
         assert repr(value) in str(exc_info.value)
@@ -161,5 +161,12 @@ class TestMaxSubqueriesValidation:
         """Any integral type other than bool must be accepted and stored as an int."""
         numpy = pytest.importorskip('numpy')
         decomposer = self._build(numpy.int64(3))
+        assert decomposer.max_subqueries == 3
+        assert type(decomposer.max_subqueries) is int
+
+    @pytest.mark.parametrize('value', ['3', ' 3 ', 3.0])
+    def test_a_whole_number_string_or_float_is_accepted_as_an_int(self, value):
+        """A string or float holding a whole number must be accepted and stored as an int."""
+        decomposer = self._build(value)
         assert decomposer.max_subqueries == 3
         assert type(decomposer.max_subqueries) is int

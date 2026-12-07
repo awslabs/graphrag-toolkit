@@ -19,6 +19,19 @@ logger = logging.getLogger(__name__)
 SINGLE_QUESTION_THRESHOLD = 25
 LIST_MARKER = re.compile(r'^(?:[-*\u2022]|\d+[.)])\s+')
 
+def _to_subquery_limit(value) -> int:
+    """Return `value` as an int, accepting an int, a whole-number float or a whole-number string."""
+    limit = None
+    if isinstance(value, str):
+        limit = int(value) if value.strip().isdigit() else None
+    elif isinstance(value, numbers.Integral) and not isinstance(value, bool):
+        limit = int(value)
+    elif isinstance(value, float) and value.is_integer():
+        limit = int(value)
+    if limit is None or limit < 1:
+        raise ValueError(f'max_subqueries must be a whole number greater than or equal to 1: {value!r}')
+    return limit
+
 class QueryDecomposition():
     """
     Handles query decomposition for identifying and extracting subqueries from a primary query.
@@ -36,8 +49,9 @@ class QueryDecomposition():
         extract_subqueries_template (str): A template prompt used to extract
             subqueries from a multipart query.
         max_subqueries (int): Maximum number of subqueries extracted from a single
-            query. Extra subqueries returned by the LLM are dropped. Must be an int
-            of at least 1. Defaults to 2.
+            query. Extra subqueries returned by the LLM are dropped. Must be a whole
+            number of at least 1; a whole-number string or float is converted
+            to an int. Defaults to 2.
     """
     def __init__(self,
                  args:ProcessorArgs,
@@ -45,8 +59,7 @@ class QueryDecomposition():
                  identify_multipart_question_template=IDENTIFY_MULTIPART_QUESTION_PROMPT,
                  extract_subqueries_template=EXTRACT_SUBQUERIES_PROMPT,
                  max_subqueries=2):
-        if isinstance(max_subqueries, bool) or not isinstance(max_subqueries, numbers.Integral) or max_subqueries < 1:
-            raise ValueError(f'max_subqueries must be an int greater than or equal to 1: {max_subqueries!r}')
+        max_subqueries = _to_subquery_limit(max_subqueries)
 
         self.llm = llm if llm and isinstance(llm, LLMCache) else LLMCache(
             llm=llm or GraphRAGConfig.response_llm,
@@ -54,7 +67,7 @@ class QueryDecomposition():
         )
         self.identify_multipart_question_template = identify_multipart_question_template
         self.extract_subqueries_template = extract_subqueries_template
-        self.max_subqueries = int(max_subqueries)
+        self.max_subqueries = max_subqueries
 
     def _extract_subqueries(self, s:str) -> List[QueryBundle]:
         """

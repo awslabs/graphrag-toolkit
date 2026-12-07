@@ -116,3 +116,12 @@ def test_an_invalid_max_subqueries_fails_retriever_construction():
     gs, vs = _stores()
     with pytest.raises(ValueError, match='max_subqueries'):
         CompositeTraversalBasedRetriever(gs, vs, retrievers=[_sub_retriever(_VALID_SEARCH_RESULT)], max_subqueries=0)
+
+
+def test_a_whole_number_string_max_subqueries_builds_the_retriever():
+    """The retriever must accept max_subqueries given as a whole-number string."""
+    gs, vs = _stores()
+    module = 'graphrag_toolkit.lexical_graph.retrieval.utils.query_decomposition'
+    with patch(f'{module}.GraphRAGConfig'), patch(f'{module}.LLMCache'):
+        retriever = CompositeTraversalBasedRetriever(gs, vs, retrievers=[_sub_retriever(_VALID_SEARCH_RESULT)], max_subqueries='3')
+    assert retriever.query_decomposition.max_subqueries == 3
