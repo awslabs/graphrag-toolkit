@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import numbers
+import re
 from typing import List
 
 from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
@@ -15,6 +17,7 @@ from llama_index.core.schema import QueryBundle
 logger = logging.getLogger(__name__)
 
 SINGLE_QUESTION_THRESHOLD = 25
+LIST_MARKER = re.compile(r'^(?:[-*\u2022]|\d+[.)])\s+')
 
 class QueryDecomposition():
     """
@@ -42,7 +45,7 @@ class QueryDecomposition():
                  identify_multipart_question_template=IDENTIFY_MULTIPART_QUESTION_PROMPT,
                  extract_subqueries_template=EXTRACT_SUBQUERIES_PROMPT,
                  max_subqueries=2):
-        if isinstance(max_subqueries, bool) or not isinstance(max_subqueries, int) or max_subqueries < 1:
+        if isinstance(max_subqueries, bool) or not isinstance(max_subqueries, numbers.Integral) or max_subqueries < 1:
             raise ValueError(f'max_subqueries must be an int greater than or equal to 1: {max_subqueries!r}')
 
         self.llm = llm if llm and isinstance(llm, LLMCache) else LLMCache(
@@ -51,7 +54,7 @@ class QueryDecomposition():
         )
         self.identify_multipart_question_template = identify_multipart_question_template
         self.extract_subqueries_template = extract_subqueries_template
-        self.max_subqueries = max_subqueries
+        self.max_subqueries = int(max_subqueries)
 
     def _extract_subqueries(self, s:str) -> List[QueryBundle]:
         """
@@ -59,7 +62,8 @@ class QueryDecomposition():
 
         The method takes a string input and utilizes a language model (LLM) to predict
         and generate subqueries based on a predefined template. Each line of the response
-        is stripped, and blank lines are ignored. Returns at most `max_subqueries`
+        is stripped of whitespace and any bullet or number marker. Blank lines and
+        lines ending in a colon are ignored. Returns at most `max_subqueries`
         bundles, dropping any extras the LLM returns. Returns an empty list if the
         response holds no non-blank lines.
 
@@ -77,7 +81,8 @@ class QueryDecomposition():
                 max_subqueries=self.max_subqueries
             )
 
-        subqueries = [line.strip() for line in response.split('\n') if line.strip()]
+        lines = (LIST_MARKER.sub('', line.strip()) for line in response.split('\n'))
+        subqueries = [line for line in lines if line and not line.endswith(':')]
 
         if len(subqueries) > self.max_subqueries:
             logger.warning(

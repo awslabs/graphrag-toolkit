@@ -118,6 +118,24 @@ class TestExtractSubqueries:
         decomposer, _ = _decomposer(' \n\t\n')
         assert decomposer._extract_subqueries('q') == []
 
+    def test_a_preamble_line_does_not_take_a_subquery_slot(self):
+        """A line ending in a colon must not count as a subquery, so the questions after it are kept."""
+        decomposer, _ = _decomposer('Here are the questions:\nWhat is A?\nWhat is B?', max_subqueries=2)
+        result = decomposer._extract_subqueries('q')
+        assert [r.query_str for r in result] == ['What is A?', 'What is B?']
+
+    @pytest.mark.parametrize('reply', [
+        '- What is A?\n- What is B?',
+        '* What is A?\n* What is B?',
+        '1. What is A?\n2. What is B?',
+        '1) What is A?\n2) What is B?',
+    ])
+    def test_list_markers_are_stripped(self, reply):
+        """Bullet and number markers must be removed from each subquery."""
+        decomposer, _ = _decomposer(reply, max_subqueries=2)
+        result = decomposer._extract_subqueries('q')
+        assert [r.query_str for r in result] == ['What is A?', 'What is B?']
+
 
 class TestMaxSubqueriesValidation:
     def _build(self, max_subqueries):
@@ -138,3 +156,10 @@ class TestMaxSubqueriesValidation:
     def test_valid_max_subqueries_is_accepted(self):
         """An int of at least 1 must be accepted."""
         assert self._build(1).max_subqueries == 1
+
+    def test_a_numpy_int_is_accepted_as_an_int(self):
+        """Any integral type other than bool must be accepted and stored as an int."""
+        numpy = pytest.importorskip('numpy')
+        decomposer = self._build(numpy.int64(3))
+        assert decomposer.max_subqueries == 3
+        assert type(decomposer.max_subqueries) is int

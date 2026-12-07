@@ -109,3 +109,10 @@ class TestCompositeTraversalBasedRetriever:
         decomposition.decompose_query.assert_called_once()
         assert sub.retrieve.call_count == 2
         assert len(result.results) == 2
+
+
+def test_an_invalid_max_subqueries_fails_retriever_construction():
+    """The retriever must reject max_subqueries below 1 when it is built."""
+    gs, vs = _stores()
+    with pytest.raises(ValueError, match='max_subqueries'):
+        CompositeTraversalBasedRetriever(gs, vs, retrievers=[_sub_retriever(_VALID_SEARCH_RESULT)], max_subqueries=0)
