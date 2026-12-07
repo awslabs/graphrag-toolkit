@@ -120,7 +120,8 @@ class IdRewriter(NodeParser, DoNotCheckpoint):
 
         If the node's `id_` starts with the prefix 'aws:', the function returns the
         existing `id_` unchanged, and raises ValueError if that id could not be a path
-        or S3 key segment. For instances of the `Document` type, a unique
+        or S3 key segment. The same check applies to an 'aws:' id in the node's
+        source relationship. For instances of the `Document` type, a unique
         identifier is generated using `_new_doc_id`. Otherwise, for all other node types,
         the identifier is generated using `_new_node_id`.
 
@@ -132,6 +133,9 @@ class IdRewriter(NodeParser, DoNotCheckpoint):
             The generated or existing identifier of the node as a string based on its
             type and specific attributes.
         """
+        source = node.relationships.get(NodeRelationship.SOURCE, None)
+        if source and source.node_id.startswith('aws:'):
+            validate_id_segment(source.node_id, 'source_id')
         if node.id_.startswith('aws:'):
             validate_id_segment(node.id_, 'node_id')
             return node.id_
