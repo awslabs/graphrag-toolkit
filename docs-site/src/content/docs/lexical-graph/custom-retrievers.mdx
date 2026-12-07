@@ -1,0 +1,394 @@
+---
+title: Custom Retrievers
+---
+
+### Topics
+
+  - [Overview](#overview)
+  - [Quick start](#quick-start)
+  - [Imports](#imports)
+  - [Write a graph-aware retriever](#write-a-graph-aware-retriever)
+    - [The label rule](#the-label-rule)
+    - [Weights and retriever_kwargs](#weights-and-retriever_kwargs)
+  - [Plug in any LlamaIndex retriever](#plug-in-any-llamaindex-retriever)
+  - [The node contract](#the-node-contract)
+  - [Instance form](#instance-form)
+  - [Multi-tenancy](#multi-tenancy)
+  - [Versioning](#versioning)
+  - [Metadata and the prompt](#metadata-and-the-prompt)
+  - [Thread safety and testing](#thread-safety-and-testing)
+
+### Overview
+
+[Traversal-based search](/graphrag-toolkit/lexical-graph/traversal-based-search/) runs one or more retrievers and merges their results. You can add your own retriever next to the built-in ones. There are three ways to do it:
+
+| Form | Use it when | What it gets from the toolkit |
+|---|---|---|
+| Class form: a subclass of `TraversalBasedBaseRetriever` | You want to query the graph yourself | Graph and vector stores wrapped for the tenant, the engine's `filter_config` (with versioning), entity contexts, a weight, and `retriever_kwargs` |
+| Adapter: `ExternalRetrieverAdapter` | You already have a LlamaIndex retriever (or any `BaseRetriever`) that does not use the graph | The wrapped retriever's nodes turned into search results. Nothing else: no tenant scoping, no versioning |
+| Instance form: a retriever object you built yourself | You need full control of how the retriever is built | Nothing. The object is used as is |
+
+Use the class form or the adapter. The instance form is for special cases.
+
+### Quick start
+
+The examples on this page run in order, and later ones use names from earlier ones. They assume that `graph_store` and `vector_store` already exist, as in [Traversal-Based Search](/graphrag-toolkit/lexical-graph/traversal-based-search/#example).
+
+The most common case is a retriever you already have. Wrap it in `ExternalRetrieverAdapter` and add it to the `retrievers` list:
+
+{/* runnable */}
+```python
+from llama_index.core.base.base_retriever import BaseRetriever
+from llama_index.core.schema import NodeWithScore, TextNode
+
+from graphrag_toolkit.lexical_graph import LexicalGraphQueryEngine
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch, ExternalRetrieverAdapter
+
+
+class FaqRetriever(BaseRetriever):
+    # stands in for any retriever that returns LlamaIndex nodes
+    def _retrieve(self, query_bundle):
+        node = TextNode(text='Our refund window is 30 days.', metadata={'title': 'Refund policy', 'file': 'faq.md'})
+        return [NodeWithScore(node=node, score=0.9)]
+
+
+faq = ExternalRetrieverAdapter(
+    FaqRetriever(),
+    source_id_fn=lambda n: n.node.metadata['file'],
+    max_results=3
+)
+
+faq_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    retrievers=[ChunkBasedSearch, faq]
+)
+
+faq_nodes = faq_engine.retrieve('What is the refund window?')
+```
+
+The sections below explain each part.
+
+### Imports
+
+Everything you need is in `graphrag_toolkit.lexical_graph.retrieval.retrievers`:
+
+  - `TraversalBasedBaseRetriever`: the base class for a graph-aware retriever
+  - `WeightedTraversalBasedRetriever`: gives a retriever a weight and `retriever_kwargs`
+  - `ExternalRetrieverAdapter`: wraps any `BaseRetriever`
+  - The built-in retrievers, such as `ChunkBasedSearch`
+
+The result types (`SearchResult`, `Source`, `Topic`, `Statement`, `Versioning`, `SearchResultCollection`) are in `graphrag_toolkit.lexical_graph.retrieval.model`.
+
+### Write a graph-aware retriever
+
+Subclass `TraversalBasedBaseRetriever` and write two methods:
+
+  - `get_start_node_ids(query_bundle)` returns the ids where your search starts. Return `[]` if you do not need them.
+  - `do_graph_search(query_bundle, start_node_ids)` runs your search and returns a `SearchResultCollection`.
+
+The engine builds your class for you, for each query. It passes these constructor arguments:
+
+  - `graph_store` and `vector_store`. The graph store rewrites the toolkit's labels for the tenant (see [the label rule](#the-label-rule)). The vector store's indexes are marked not writable. Treat it as read only: do not write to it or delete from it.
+  - `filter_config`: the engine's filters, including versioning.
+  - `entity_contexts`: the entity contexts for the query.
+  - The search settings (`max_search_results`, `query_limit` and so on), which end up in `self.args`.
+  - Your own `retriever_kwargs`.
+
+Pass all of them on to `super().__init__()`. Take your own settings as named arguments, so they do not reach `super()`.
+
+{/* runnable */}
+```python
+from typing import List
+
+from llama_index.core.schema import QueryBundle
+
+from graphrag_toolkit.lexical_graph import LexicalGraphQueryEngine
+from graphrag_toolkit.lexical_graph.retrieval.model import (
+    SearchResult, SearchResultCollection, Source, Statement, Topic, Versioning
+)
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import (
+    ChunkBasedSearch, TraversalBasedBaseRetriever, WeightedTraversalBasedRetriever
+)
+
+
+class LongTopicsSearch(TraversalBasedBaseRetriever):
+
+    def __init__(self, graph_store, vector_store, min_length: int = 20, **kwargs):
+        super().__init__(graph_store, vector_store, **kwargs)
+        self.min_length = min_length
+
+    def get_start_node_ids(self, query_bundle: QueryBundle) -> List[str]:
+        return []
+
+    def do_graph_search(self, query_bundle: QueryBundle, start_node_ids: List[str]) -> SearchResultCollection:
+        # Pass values as query parameters. Never build the query text from user input.
+        rows = self.graph_store.execute_query(
+            'MATCH (t:`__Topic__`) WHERE size(t.value) >= $minLength RETURN t.value AS value LIMIT $limit',
+            {'minLength': self.min_length, 'limit': self.args.query_limit}
+        )
+        results = [
+            SearchResult(
+                source=Source(sourceId=f'topic-{i}', metadata={}, versioning=Versioning()),
+                topics=[Topic(topic=row['value'], topicId=f'topic-{i}',
+                              statements=[Statement(statement=row['value'])])]
+            )
+            for i, row in enumerate(rows)
+        ]
+        return SearchResultCollection(results=results, entity_contexts=self.entity_contexts)
+
+
+engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    tenant_id='acme',
+    retrievers=[
+        WeightedTraversalBasedRetriever(ChunkBasedSearch, weight=1.0),
+        WeightedTraversalBasedRetriever(LongTopicsSearch, weight=0.5, retriever_kwargs={'min_length': 30}),
+    ]
+)
+
+nodes = engine.retrieve('What is the refund window?')
+```
+
+A few rules for your queries:
+
+  - **Always use query parameters** (`$minLength`, `$limit`). Never put user input, or text from an LLM, into the query string with an f-string or `+`.
+  - The `operation` argument of `execute_query` is optional. Leave it out for your own queries.
+  - The graph store is not read-only. Run read queries only.
+
+#### The label rule
+
+The graph store scopes a query to the tenant by rewriting the toolkit's labels when they are written in backticks, for example `` `__Topic__` ``. For tenant `acme`, `` `__Topic__` `` becomes `` `__Topic__acme__` ``.
+
+A query with no such label, or with the label written without backticks, is not scoped. It can read other tenants' data. Labels cannot be query parameters, so write them in backticks in the query text.
+
+#### Weights and retriever_kwargs
+
+The weight scales `max_search_results` for that retriever. With `weight=0.5` and the default `max_search_results` of 5, your retriever gets 3.
+
+`retriever_kwargs` are extra constructor arguments for your class. They win over the values the composite sets, for example `max_search_results`. If you set `max_search_results` there, the weight no longer has any effect on that retriever.
+
+Five names are reserved: `graph_store`, `vector_store`, `filter_config`, `entity_contexts` and `processor_args`. The toolkit always supplies them. If you set one, the first query raises a `ValueError`:
+
+{/* runnable */}
+```python
+try:
+    bad_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+        graph_store,
+        vector_store,
+        retrievers=[WeightedTraversalBasedRetriever(LongTopicsSearch, retriever_kwargs={'graph_store': graph_store})]
+    )
+    bad_engine.retrieve('What is the refund window?')
+except ValueError as e:
+    print(e)
+```
+
+```text
+retriever_kwargs for LongTopicsSearch must not set ['graph_store']: the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, entity_contexts, processor_args)
+```
+
+### Plug in any LlamaIndex retriever
+
+`ExternalRetrieverAdapter` wraps any LlamaIndex `BaseRetriever`, for example the retriever from `VectorStoreIndex.as_retriever()`. It turns each node it returns into a search result, so the engine can merge it with the graph results. The [Quick start](#quick-start) shows it in use.
+
+
+The adapter takes three arguments:
+
+| Argument | Meaning |
+|---|---|
+| `retriever` | The retriever to wrap. It must be an instance. Anything else raises `TypeError`. |
+| `source_id_fn` | Optional. Takes a `NodeWithScore` and returns the source id (a non-empty string). Default: the node's `ref_doc_id`, or its `node_id` if there is none. |
+| `max_results` | Optional. Keep only the first `max_results` nodes. Must be an int above 0. |
+
+What happens to each node:
+
+  - Each node becomes one search result, with one source, one topic and one statement. The node text is the statement. The topic title is the first 80 characters of the text, with white space collapsed.
+  - The node metadata becomes the source metadata.
+  - The score becomes the result score. A missing score, `NaN` and infinity all become `0.0`.
+  - A node with empty text is skipped, and the adapter logs a warning.
+
+An instance gets no weight, so use `max_results` to limit how many results the adapter adds.
+
+Use the adapter inside `for_traversal_based_search(retrievers=[...])`. Do not pass it as `LexicalGraphQueryEngine(retriever=adapter)`. That form skips the composite, so the nodes are not merged, filtered or formatted. They reach the prompt as raw JSON.
+
+Do not wrap a built-in retriever in the adapter. Pass its class instead.
+
+### The node contract
+
+The composite expects each node of a retriever to hold a `SearchResult` as JSON text in `node.text`. The adapter writes this for you. If you write your own `BaseRetriever` instance, you must write it yourself. The smallest valid text is:
+
+{/* runnable */}
+```python
+from graphrag_toolkit.lexical_graph.retrieval.model import SearchResult
+
+SearchResult.model_validate_json('''
+{
+  "source": {"sourceId": "s1", "metadata": {}, "versioning": {}},
+  "topics": [{"topic": "t", "topicId": "t1", "statements": [{"statement": "hello"}]}]
+}
+''')
+```
+
+| Field | Rule |
+|---|---|
+| `source` | Required. An object with `sourceId` (string, required), `metadata` (object, optional) and `versioning` (object, required, `{}` is allowed). |
+| `source.versioning` | `valid_from`, `valid_to`, `extract_timestamp` and `build_timestamp` are optional. Each must be an integer, not a string. |
+| `topics` | Optional list. Each topic needs `topic` (string) and `topicId` (string). |
+| `topics[].statements` | Optional list. Each item is a string, or an object with a `statement` string. |
+| `score` | Optional number. A string such as `"0.5"` is not valid. |
+
+The model is strict: values are not converted to other types. Extra fields are ignored without a message, so a typo in an optional field name is silent.
+
+If a node is not valid, the first query fails with a `ValueError` that names the retriever, the position of the node and the field. The message shows at most the first 200 characters of the node text. For example, a retriever that returns plain text:
+
+{/* runnable */}
+```python
+class PlainTextRetriever(BaseRetriever):
+    def _retrieve(self, query_bundle):
+        return [NodeWithScore(node=TextNode(text='hello'), score=1.0)]
+
+
+plain_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    retrievers=[PlainTextRetriever()]
+)
+
+try:
+    plain_engine.retrieve('What is the refund window?')
+except ValueError as e:
+    print(e)
+```
+
+```text
+Retriever 'PlainTextRetriever' returned a malformed node at index 0 (0-based): (whole node): node.text is not valid JSON.
+Expected node.text to be JSON for a lexical-graph SearchResult, for example {"source": {"sourceId": "...", "metadata": {}, "versioning": {}}, "topics": [{"topic": "...", "topicId": "...", "statements": [{"statement": "..."}]}]}.
+A retriever that returns plain text must be wrapped: use ExternalRetrieverAdapter(your_retriever) from graphrag_toolkit.lexical_graph.retrieval.retrievers.
+node.text starts with: 'hello'
+```
+
+The fix is to wrap the retriever in `ExternalRetrieverAdapter`.
+
+### Instance form
+
+You can pass a retriever object instead of a class. The engine uses it as is:
+
+  - It is not wrapped for the tenant. It keeps the stores you gave it.
+  - It does not get the engine's `filter_config`.
+  - `weight` and `retriever_kwargs` are ignored.
+
+The engine warns you with a `UserWarning` when a setting will not be applied. The warning does not stop anything and does not change behavior. You get one warning for each instance each time you call `for_traversal_based_search`. Python may show the same text only once.
+
+| Instance | Warns when |
+|---|---|
+| A subclass of `TraversalBasedBaseRetriever` | The tenant is not the default tenant and the instance's stores are not scoped to that tenant |
+| A subclass of `TraversalBasedBaseRetriever` | Its `filter_config` is not the engine's, for example when versioning is on |
+| Any instance | `weight` is not `1.0` |
+| Any instance | `retriever_kwargs` is not empty |
+| An instance that is not a `TraversalBasedBaseRetriever`, such as the adapter, with default weight and no `retriever_kwargs` | Never |
+
+{/* runnable warns */}
+```python
+instance = LongTopicsSearch(graph_store, vector_store, min_length=30)
+
+instance_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    tenant_id='acme',
+    retrievers=[instance]
+)
+```
+
+```text
+UserWarning: Retriever instance LongTopicsSearch is used as is: it is not tenant-scoped for tenant 'acme'. Pass the class instead: WeightedTraversalBasedRetriever(retriever=LongTopicsSearch, retriever_kwargs={...}).
+```
+
+The store check compares the tenant on the store wrappers. It does not look at the database behind them. Treat it as a guard rail, not as proof of isolation.
+
+An instance of a `TraversalBasedBaseRetriever` also needs `formatting_processors=[]` in its constructor. Without it, the retriever formats its own results, the source becomes a plain string, and the first query fails with the error described in [The node contract](#the-node-contract) (`source: expected an object with sourceId, metadata and versioning, got a string`). The simpler fix is to pass the class: the composite sets this for you.
+
+### Multi-tenancy
+
+  - **Class form.** The graph store rewrites the toolkit's labels for the tenant, as it does for the built-in retrievers. Your queries must follow [the label rule](#the-label-rule). The vector store is wrapped for the tenant, and its indexes are marked not writable. Treat it as read only: do not write to it or delete from it.
+  - **Adapter.** The toolkit does not scope what the wrapped retriever reads. A tenant id on the engine does not change it. Build the wrapped retriever over an index that holds only that tenant's data. The engine does not warn about this case.
+  - **Instance form.** No scoping. See the warning above.
+  - A class that ignores the stores it is given and opens its own connection is not scoped. That is your responsibility.
+
+This page does not promise more vector-side isolation than the built-in retrievers have.
+
+### Versioning
+
+  - **Class form.** The retriever gets a `filter_config` that includes the versioning filter. After retrieval, the composite filters every result again by the source's `valid_from` and `valid_to`.
+  - **Adapter.** Results have default versioning, so they always count as current. With `VersioningMode.PREVIOUS`, the adapter results are dropped. With `VersioningMode.AT_TIMESTAMP`, they are kept.
+  - **`LexicalGraphQueryEngine(retriever=...)`.** This form applies no versioning. Use `for_traversal_based_search` if you need it.
+
+{/* runnable */}
+```python
+from graphrag_toolkit.lexical_graph.versioning import VersioningConfig, VersioningMode
+
+previous_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    versioning=VersioningConfig(VersioningMode.PREVIOUS),
+    retrievers=[faq]
+)
+
+assert previous_engine.retrieve('What is the refund window?') == []
+```
+
+### Metadata and the prompt
+
+The adapter copies all the metadata of a node to the source. There is no size limit. With the default source formatter, every metadata value is printed in the prompt, and the longest value becomes the source label. The LlamaIndex setting `excluded_llm_metadata_keys` is not used.
+
+In the example above, the source is printed as `Refund policy (faq.md)`: both metadata values reach the prompt.
+
+To control this, pass a `source_formatter` to `for_traversal_based_search`. Build it with `source_info_keys([...])` or `source_info_template(...)` from `graphrag_toolkit.lexical_graph.retrieval.processors.format_sources`:
+
+{/* runnable */}
+```python
+from graphrag_toolkit.lexical_graph.retrieval.processors.format_sources import source_info_keys
+
+titled_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    retrievers=[faq],
+    source_formatter=source_info_keys(['title'])
+)
+
+titled_nodes = titled_engine.retrieve('What is the refund window?')
+assert '"source": "Refund policy"' in titled_nodes[0].node.text
+```
+
+Text that your retriever returns reaches the LLM as context. Treat text from an outside source as untrusted.
+
+### Thread safety and testing
+
+The composite calls your retriever from several threads. The adapter calls the wrapped retriever and `source_id_fn` from several threads too. They must be thread safe. The engine builds a class-form retriever again for each query, so a class does not share state between queries. An instance does.
+
+To test a class-form retriever, build it by hand with a fake graph store and call `do_graph_search`. No AWS is needed:
+
+{/* runnable */}
+```python
+from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
+
+
+queries = []
+
+
+class FakeGraphStore(DummyGraphStore):
+    def _execute_query(self, cypher, parameters={}, correlation_id=None):
+        queries.append((cypher, parameters))
+        return [{'value': 'Refunds are paid within 30 days of the return.'}]
+
+
+def test_long_topics_search():
+    retriever = LongTopicsSearch(FakeGraphStore(), vector_store, min_length=30)
+
+    found = retriever.do_graph_search(QueryBundle('refunds'), [])
+
+    assert found.results[0].topics[0].topic == 'Refunds are paid within 30 days of the return.'
+    assert queries[-1][1]['minLength'] == 30
+```
+
+For the byokg-rag retrievers, which use a different interface (`GRetriever`), see [Graph Retrievers](/graphrag-toolkit/byokg-rag/graph-retrievers/).

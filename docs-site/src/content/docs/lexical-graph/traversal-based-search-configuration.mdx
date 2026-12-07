@@ -139,6 +139,8 @@ Accepts an array of retriever class names. Choose from:
   - **`ChunkBasedSearch`** This retriever uses a vector similarity search to find information that is similar to the original query. The retriever first finds relevant chunks using vector similarity search. From these chunks, the retriever traverses topics, statements, and facts. Chunk-based search tends to return a narrowly-scoped set of results based on the statement and fact neighbourhoods of chunks that match the original query.
   - **`EntityBasedSearch`** This retriever uses as its starting points the entities in an entity network context. From these entities, the retriever traverses facts, statements and topics. Entity-based search tends to return a broadly-scoped set of results, based on the neighbourhoods of individual entities and the facts that connect entities.
   - **`EntityNetworkSearch`** This retriever uses textual transcriptions of an entity network context to drive vector searches for information that is dissimilar to the original query but nonetheless structurally relevant for creating an accurate and full response. These vector searches return chunks that are similar to 'something different from the question being asked'. From these chunks, the retriever traverses topics, statements, and facts to explore the structurally relevant space of dissimilar content.
+
+You can also add your own retrievers. See [Custom Retrievers](/graphrag-toolkit/lexical-graph/custom-retrievers/).
 	
 #### Example
 
