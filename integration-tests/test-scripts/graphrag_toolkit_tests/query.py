@@ -12,9 +12,9 @@ from graphrag_toolkit.lexical_graph.config import DEFAULT_RESPONSE_MODEL
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.storage import GraphStoreFactory
 from graphrag_toolkit.lexical_graph.storage import VectorStoreFactory
-from graphrag_toolkit.lexical_graph.storage.graph import NonRedactedGraphQueryLogFormatting, MultiTenantGraphStore
+from graphrag_toolkit.lexical_graph.storage.graph import NonRedactedGraphQueryLogFormatting, MultiTenantGraphStore, GraphQueryOperation
 from graphrag_toolkit.lexical_graph.storage.vector import MultiTenantVectorStore
-from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch, EntityNetworkSearch
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSemanticSearch, StatementCosineSimilaritySearch, KeywordRankingSearch, SemanticBeamGraphSearch, RerankingBeamGraphSearch
 from graphrag_toolkit.lexical_graph.retrieval.post_processors import SentenceReranker, StatementDiversityPostProcessor, StatementEnhancementPostProcessor
 
@@ -206,6 +206,142 @@ class ChunkBasedTraversalQuery(IntegrationTestBase):
                     
             handler.run_assertions(ChunkBasedTraversalQueryAssertions)
         
+def _batched_statement_search_assertions(node_kind:str, per_node:Dict[str, set], batched:list, batched_limit_one:list, limit:int):
+
+    class BatchedStatementSearchAssertions(unittest.TestCase):
+
+        def test_batched_matches_one_query_per_node(self):
+            """Below the limit, one batched query must return the statements of one query per node"""
+            if any(len(ids) >= limit for ids in per_node.values()):
+                self.skipTest(f'a {node_kind} reached the statement limit, so the sets may differ')
+            self.assertEqual(set(batched), set().union(*per_node.values()))
+
+        def test_limit_applies_to_each_node(self):
+            """A limit of one must return a statement for every node that has statements, and at most one per node"""
+            self.assertLessEqual(len(batched_limit_one), len(per_node))
+            for node_id, ids in per_node.items():
+                if ids:
+                    self.assertTrue(ids & set(batched_limit_one), f'no statement returned for {node_kind} {node_id}')
+
+    return BatchedStatementSearchAssertions
+
+
+class BatchedStatementSearchQuery(IntegrationTestBase):
+
+    @property
+    def description(self):
+        return 'Fetch statement ids for several chunks in one graph query'
+
+    def wait(self) -> bool:
+        with VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store:
+            return len(vector_store.get_index('chunk').top_k(QueryBundle(query_str='Neptune'), top_k=1)) == 0
+
+    def _run_test(self, handler:IntegrationTestHandler, params:Dict[str, Any]):
+
+        with(
+            GraphStoreFactory.for_graph_store(
+                os.environ['GRAPH_STORE'],
+                log_formatting=NonRedactedGraphQueryLogFormatting()
+            ) as graph_store,
+            VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store
+        ):
+
+            chunk_ids = [
+                result['chunk']['chunkId']
+                for result in vector_store.get_index('chunk').top_k(QueryBundle(query_str='Neptune'), top_k=10)
+            ]
+            limit = 50
+
+            per_chunk = {}
+            for chunk_id in chunk_ids:
+                rows = graph_store.execute_query(
+                    f'''// chunk-based graph search
+                    MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
+                    WHERE {graph_store.node_id("c.chunkId")} = $chunkId
+                    RETURN DISTINCT {graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit''',
+                    {'chunkId': chunk_id, 'statementLimit': limit},
+                    operation=GraphQueryOperation.SEARCH_BY_CHUNK
+                )
+                per_chunk[chunk_id] = {row['l'] for row in rows}
+
+            batched = ChunkBasedSearch(graph_store, vector_store, intermediate_limit=limit).chunk_based_graph_search(chunk_ids)
+            batched_limit_one = ChunkBasedSearch(graph_store, vector_store, intermediate_limit=1).chunk_based_graph_search(chunk_ids)
+
+            handler.add_output('num_chunks', len(chunk_ids))
+            handler.add_output('num_statements', len(batched))
+
+            handler.run_assertions(_batched_statement_search_assertions('chunk', per_chunk, batched, batched_limit_one, limit))
+
+
+class BatchedTopicStatementSearchQuery(IntegrationTestBase):
+
+    @property
+    def description(self):
+        return 'Fetch statement ids for several topics in one graph query'
+
+    def wait(self) -> bool:
+        with VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store:
+            return len(vector_store.get_index('chunk').top_k(QueryBundle(query_str='Neptune'), top_k=1)) == 0
+
+    def _run_test(self, handler:IntegrationTestHandler, params:Dict[str, Any]):
+
+        with(
+            GraphStoreFactory.for_graph_store(
+                os.environ['GRAPH_STORE'],
+                log_formatting=NonRedactedGraphQueryLogFormatting()
+            ) as graph_store,
+            VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store
+        ):
+
+            chunk_ids = [
+                result['chunk']['chunkId']
+                for result in vector_store.get_index('chunk').top_k(QueryBundle(query_str='Neptune'), top_k=10)
+            ]
+            topic_ids = [
+                row['topicId']
+                for row in graph_store.execute_query(
+                    f'''// topics of the top chunks
+                    MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(l)-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
+                    WHERE {graph_store.node_id("c.chunkId")} IN $chunkIds
+                    RETURN DISTINCT {graph_store.node_id("t.topicId")} AS topicId LIMIT 10''',
+                    {'chunkIds': chunk_ids}
+                )
+            ]
+            limit = 50
+
+            per_topic = {}
+            for topic_id in topic_ids:
+                rows = graph_store.execute_query(
+                    f'''// topic-based entity network search
+                    MATCH (l)-[:`__BELONGS_TO__`]->(t:`__Topic__`)
+                    WHERE {graph_store.node_id("t.topicId")} = $nodeId
+                    RETURN DISTINCT {graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit''',
+                    {'nodeId': topic_id, 'statementLimit': limit},
+                    operation=GraphQueryOperation.SEARCH_BY_TOPIC
+                )
+                per_topic[topic_id] = {row['l'] for row in rows}
+
+            def topic_search(statement_limit):
+                retriever = EntityNetworkSearch(graph_store, vector_store, intermediate_limit=statement_limit)
+                retriever.index_name = 'topic'
+                return retriever._graph_search(topic_ids)
+
+            batched = topic_search(limit)
+            batched_limit_one = topic_search(1)
+
+            handler.add_output('num_topics', len(topic_ids))
+            handler.add_output('num_statements', len(batched))
+
+            class BatchedTopicStatementSearchAssertions(
+                _batched_statement_search_assertions('topic', per_topic, batched, batched_limit_one, limit)
+            ):
+
+                def test_found_topics_to_compare(self):
+                    """The top chunks must lead to at least one topic"""
+                    self.assertGreater(len(topic_ids), 0)
+
+            handler.run_assertions(BatchedTopicStatementSearchAssertions)
+
 class MetadataFilteringQuery(IntegrationTestBase):
     
     @property
