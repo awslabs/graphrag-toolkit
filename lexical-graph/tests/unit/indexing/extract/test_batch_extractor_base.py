@@ -800,3 +800,15 @@ class TestARecordTheJobFailedIsRedoneOnDemand:
         results = self._process_single_batch(tmp_path, on_demand=RuntimeError('throttled'))
 
         assert results == [('c0', 'batch c0'), ('c1', None), ('c2', 'batch c2')]
+
+    @pytest.mark.parametrize('extraction', [{'topics': []}, []], ids=['no topics', 'no propositions'])
+    def test_an_empty_on_demand_extraction_counts_as_a_failure(self, tmp_path, caplog, extraction):
+        """An on-demand retry that extracts nothing must leave the record as None and log an error naming it."""
+        def on_demand(nodes):
+            return [{n.node_id: extraction} for n in nodes]
+
+        with caplog.at_level(logging.ERROR):
+            results = self._process_single_batch(tmp_path, on_demand=on_demand)
+
+        assert results == [('c0', 'batch c0'), ('c1', None), ('c2', 'batch c2')]
+        assert 'Error processing failed record c1: the on-demand extraction returned nothing' in caplog.text

@@ -148,13 +148,17 @@ class BatchExtractorBase(BaseExtractor):
     def _read_output(self, output_dir:str, input_filename:str, node_batch:List[TextNode]):
         """
         Read a job's results for node_batch. The non-batch extractor redoes
-        any record the job failed, starting from that record's node.
+        any record the job failed, starting from that record's node. A redo
+        that extracts nothing counts as a failed record.
         """
         nodes = {node.node_id: node for node in node_batch}
 
         def retry(record_id):
             [extracted] = self._run_non_batch_extractor([nodes[record_id]])
-            return extracted[record_id]
+            extraction = extracted[record_id]
+            if not (any(extraction.values()) if isinstance(extraction, dict) else extraction):
+                raise ValueError('the on-demand extraction returned nothing')
+            return extraction
 
         return list(process_batch_output_sync(output_dir, input_filename, self.llm, retry_failed_record=retry))
 
