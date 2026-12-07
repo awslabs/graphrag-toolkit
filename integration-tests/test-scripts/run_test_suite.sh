@@ -45,6 +45,7 @@ if [[ "$DO_SETUP" = true ]]; then
     cp graphrag-toolkit/*.* .
     mv graphrag-toolkit/graphrag_toolkit/ .
     mv graphrag-toolkit/falkordb/ .
+    mv graphrag-toolkit/sparql/ .
     
     rm -rf graphrag-toolkit.zip
     rm -rf graphrag-toolkit
@@ -96,6 +97,10 @@ if [[ "$DO_SETUP" = true ]]; then
     #fi
 
     pushd falkordb
+        pip install .
+    popd
+
+    pushd sparql
         pip install .
     popd
 
