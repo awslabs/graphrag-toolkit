@@ -41,11 +41,14 @@ class WeightedTraversalBasedRetriever:
         retriever_kwargs (Dict[str, Any]): Extra constructor keyword arguments, used only when
             `retriever` is a class (ignored for an instance). They override the composite's
             defaults (e.g. `reranker`), but may not set `graph_store`, `vector_store`,
-            `filter_config`, `entity_contexts` or `processor_args`, which the composite always
-            supplies (`processor_args` would replace the weight, reranker and enrich_query settings).
+            `filter_config`, `entity_contexts`, `processor_args` or `formatting_processors`, which
+            the composite always supplies (`processor_args` would replace the weight, reranker and
+            enrich_query settings; `formatting_processors` is emptied on purpose so the composite
+            formats the merged results once). Keys given with an instance are ignored and logged.
 
     Raises:
         TypeError: If `retriever_kwargs` is not a dict.
+        ValueError: If `retriever` is a class and `retriever_kwargs` sets a reserved key.
     """
     retriever:TraversalBasedRetrieverType
     weight:float=1.0
@@ -57,13 +60,34 @@ class WeightedTraversalBasedRetriever:
                 f"retriever_kwargs for {_retriever_name(self.retriever)} must be a dict, "
                 f"got {type(self.retriever_kwargs).__name__}"
             )
+        # Plain-dict copy: later changes to the caller's dict (or a dict subclass) cannot bypass the check
+        self.retriever_kwargs = dict(self.retriever_kwargs)
+
+        if isinstance(self.retriever, TraversalBasedBaseRetriever):
+            if self.retriever_kwargs:
+                logger.warning(
+                    f"retriever_kwargs {sorted(self.retriever_kwargs)} are ignored for the "
+                    f"{_retriever_name(self.retriever)} instance: they apply only when a class is given"
+                )
+            return
+
+        clash = RESERVED_RETRIEVER_KWARGS & self.retriever_kwargs.keys()
+        if clash:
+            raise ValueError(
+                f"retriever_kwargs for {_retriever_name(self.retriever)} must not set {sorted(clash)}: "
+                'the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, '
+                'entity_contexts, processor_args, formatting_processors)'
+            )
 
 def _retriever_name(retriever) -> str:
     return getattr(retriever, '__name__', None) or type(retriever).__name__
 
 # Always supplied by the composite (tenant-wrapped stores, filter_config with versioning, entity_contexts,
-# processor_args: it would replace the composite's weight, reranker and enrich_query settings)
-RESERVED_RETRIEVER_KWARGS = frozenset({'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args'})
+# processor_args: it would replace the composite's weight, reranker and enrich_query settings;
+# formatting_processors: emptied on purpose, the composite formats the merged results once)
+RESERVED_RETRIEVER_KWARGS = frozenset({
+    'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args', 'formatting_processors'
+})
 
 DEFAULT_TRAVERSAL_BASED_RETRIEVERS = [
     WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, weight=1.0), 
@@ -190,19 +214,8 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
             for wr in self.weighted_retrievers
         ]
 
-        # Check every entry before building any, on a plain-dict copy that is also the one unpacked later
-        kwargs_by_wr = [dict(wr.retriever_kwargs) for wr in weighted_retrievers]
-        for wr, kwargs in zip(weighted_retrievers, kwargs_by_wr):
-            clash = RESERVED_RETRIEVER_KWARGS & kwargs.keys()
-            if clash and not isinstance(wr.retriever, TraversalBasedBaseRetriever):
-                raise ValueError(
-                    f"retriever_kwargs for {_retriever_name(wr.retriever)} must not set {sorted(clash)}: "
-                    'the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, '
-                    'entity_contexts, processor_args)'
-                )
+        for wr in weighted_retrievers:
 
-        for wr, kwargs in zip(weighted_retrievers, kwargs_by_wr):
-            
             sub_args = self.args.to_dict()
 
             #sub_args['intermediate_limit'] = weighted_arg(self.args.intermediate_limit, wr.weight, 2)
@@ -224,7 +237,7 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
                                 # No processing - just raw results
                                 'formatting_processors': [],
                                 **sub_args,
-                                **kwargs
+                                **wr.retriever_kwargs
                             }
                         ))
 
