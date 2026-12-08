@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Tenant and versioning reach a class-form custom retriever, built through
-LexicalGraphQueryEngine.for_traversal_based_search (unit only, no AWS)."""
+LexicalGraphQueryEngine.for_traversal_based_search: tenant stores and ids, filter_config
+propagation, version filtering of a custom retriever's results, and built-in and custom
+retrievers side by side (unit only, no AWS)."""
 
 from typing import List
 from unittest.mock import MagicMock, patch
@@ -12,9 +14,11 @@ from llama_index.core.bridge.pydantic import Field
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
 
+from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.lexical_graph_query_engine import LexicalGraphQueryEngine
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.retrieval.model import SearchResult, Source, Statement, Topic, Versioning
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search import ChunkBasedSearch
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever import (
     CompositeTraversalBasedRetriever,
     WeightedTraversalBasedRetriever,
@@ -40,10 +44,14 @@ _VERSION_FILTER = (VALID_TO, TIMESTAMP_UPPER_BOUND, FilterOperator.EQ)
 _USER_FILTER = ('colour', 'blue', FilterOperator.EQ)
 
 
-def _result(source_id, versioning=None):
+def _result(source_id, valid_from=1, valid_to=TIMESTAMP_UPPER_BOUND, metadata=None):
     # A real SearchResult payload, as a built-in retriever would return it
     return SearchResult(
-        source=Source(sourceId=source_id, metadata={}, versioning=versioning or Versioning()),
+        source=Source(
+            sourceId=source_id,
+            metadata=metadata or {},
+            versioning=Versioning(valid_from=valid_from, valid_to=valid_to),
+        ),
         topics=[Topic(topic='t', topicId=f't-{source_id}', statements=[Statement(statement='s', statementId=f's-{source_id}')])],
     )
 
@@ -85,6 +93,12 @@ class _Custom(TraversalBasedBaseRetriever):
         return [NodeWithScore(node=TextNode(text=r.model_dump_json()), score=1.0) for r in type(self).results]
 
 
+class _CustomB(_Custom):
+    """A second custom class, with its own list of instances."""
+
+    instances = []
+
+
 class _Spy(CompositeTraversalBasedRetriever):
     """Records the composites the engine builds, so tests can compare their objects."""
 
@@ -99,6 +113,7 @@ class _Spy(CompositeTraversalBasedRetriever):
 def _offline():
     # Patch only the AWS-backed parts around the engine: LLM, embeddings, chunk store, keyword/entity lookup
     _Custom.instances, _Custom.results, _Spy.instances = [], [_result('only')], []
+    _CustomB.instances = []
     with patch(f'{_ENGINE_MODULE}.LLMCache', autospec=True), \
          patch(f'{_ENGINE_MODULE}.to_embedded_query', side_effect=lambda q, _model: q), \
          patch(f'{_ENGINE_MODULE}.CompositeTraversalBasedRetriever', _Spy), \
@@ -108,7 +123,7 @@ def _offline():
         yield
 
 
-def _engine(tenant_id=None, versioning=False, filter_config=None, graph_store=None, vector_store=None):
+def _engine(tenant_id=None, versioning=False, filter_config=None, graph_store=None, vector_store=None, retrievers=None):
     prompt_provider = MagicMock()
     prompt_provider.get_system_prompt.return_value = 'system'
     prompt_provider.get_user_prompt.return_value = 'user'
@@ -116,7 +131,7 @@ def _engine(tenant_id=None, versioning=False, filter_config=None, graph_store=No
         graph_store or DummyGraphStore(),
         vector_store or VectorStore(),
         tenant_id=tenant_id,
-        retrievers=[WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'my_opt': 3})],
+        retrievers=retrievers or [WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'my_opt': 3})],
         versioning=versioning,
         filter_config=filter_config,
         prompt_provider=prompt_provider,
@@ -125,6 +140,10 @@ def _engine(tenant_id=None, versioning=False, filter_config=None, graph_store=No
 
 def _run(engine):
     return engine.retrieve(QueryBundle('q'))
+
+
+def _ids(nodes):
+    return sorted(n.metadata['result']['source']['sourceId'] for n in nodes)
 
 
 def _leaves(filters):
@@ -179,6 +198,35 @@ class TestTenantStores:
         assert first.vector_store is not second.vector_store
 
 
+class TestTenantIds:
+    @pytest.mark.parametrize('tenant', ['a.b', '123', 'a' * 25, 'x', 'tenant.one.two'])
+    def test_valid_unusual_tenant_ids_reach_custom_retriever(self, tenant):
+        _run(_engine(tenant_id=tenant))
+        built = _Custom.instances[0]
+        assert built.graph_store.tenant_id.value == tenant
+        assert built.vector_store.inner.tenant_id.value == tenant
+
+    def test_default_tenant_name_is_the_default_tenant(self):
+        _run(_engine(tenant_id='default_'))
+        built = _Custom.instances[0]
+        assert built.graph_store.tenant_id.is_default_tenant()
+        assert built.vector_store.inner.tenant_id.is_default_tenant()
+
+    @pytest.mark.parametrize('tenant', ['T1', 'a_b', '.a', 'a.', 'a' * 26, 'a b', 'a-b', "a'b", 'a;b'])
+    def test_invalid_tenant_ids_fail_when_engine_is_built(self, tenant):
+        # Fails before any retriever is built: a custom retriever never sees a bad tenant
+        with pytest.raises(ValueError, match='Invalid TenantId'):
+            _engine(tenant_id=tenant)
+        assert _Custom.instances == []
+
+    def test_one_engine_keeps_its_tenant_across_queries(self):
+        engine = _engine(tenant_id='t1')
+        _run(engine)
+        _run(engine)
+        # one composite, so one custom retriever, per query
+        assert [i.graph_store.tenant_id.value for i in _Custom.instances] == ['t1', 't1']
+
+
 class TestTenantQueryRewrite:
     _QUERY = 'MATCH (n:`__Entity__`) RETURN n'
 
@@ -224,6 +272,20 @@ class TestFilterConfig:
         ]
 
 
+    def test_user_filter_object_is_not_mutated(self):
+        user_filter = FilterConfig(MetadataFilter(key='colour', value='blue'))
+        before = user_filter.source_filters
+        _run(_engine(versioning=True, filter_config=user_filter))
+        assert user_filter.source_filters is before
+        assert [f.key for f in before.filters] == ['colour']
+
+    def test_default_versioning_comes_from_global_config(self):
+        # versioning=None falls back to GraphRAGConfig.enable_versioning
+        with patch.object(GraphRAGConfig, '_enable_versioning', True):
+            _run(_engine(versioning=None))
+        assert _leaves(_Custom.instances[0].filter_config.source_filters) == [_VERSION_FILTER]
+
+
 class TestSharedObjectsAndKwargs:
     def test_entity_contexts_is_the_composites_object(self):
         _run(_engine())
@@ -246,22 +308,124 @@ class TestSharedObjectsAndKwargs:
         assert built.entity_contexts is _Spy.instances[0].entity_contexts
 
 
-class TestVersionFilteringEndToEnd:
-    @staticmethod
-    def _source_ids(nodes):
-        return [n.metadata['result']['source']['sourceId'] for n in nodes]
+# Source versions as the version writer produces them: each older version's valid_to is the next
+# version's valid_from, and the newest has no end (TIMESTAMP_UPPER_BOUND).
+_VERSIONS = [
+    _result('old', valid_from=1, valid_to=6),
+    _result('mid', valid_from=6, valid_to=21),
+    _result('current', valid_from=21, valid_to=TIMESTAMP_UPPER_BOUND),
+]
 
-    @pytest.fixture
-    def two_versions(self):
+
+def _version_config(mode, timestamp=None):
+    return VersioningConfig(versioning_mode=mode, at_timestamp=timestamp)
+
+
+class TestEngineFiltersCustomResultsByVersion:
+    """The custom retriever here returns every version whatever filter_config it was given
+    (_Custom ignores it). These tests show the engine still filters the results by version
+    (FilterByMetadata runs in the composite), so a custom retriever needs no filtering code
+    of its own. That filter_config reaches the custom retriever is covered by TestFilterConfig,
+    and how each mode builds its filter by tests/unit/test_versioning.py."""
+
+    @pytest.mark.parametrize('versioning, expected', [
+        (False, ['current', 'mid', 'old']),
+        (True, ['current']),
+        (VersioningConfig(versioning_mode=VersioningMode.PREVIOUS), ['mid', 'old']),
+        (_version_config(VersioningMode.AT_TIMESTAMP, 3), ['old']),
+        (_version_config(VersioningMode.AT_TIMESTAMP, 6), ['mid']),    # valid_from <= ts: start is inclusive
+        (_version_config(VersioningMode.AT_TIMESTAMP, 20), ['mid']),
+        (_version_config(VersioningMode.AT_TIMESTAMP, 21), ['current']),  # valid_to > ts: end is exclusive
+        (_version_config(VersioningMode.AT_TIMESTAMP, 99), ['current']),
+        (_version_config(VersioningMode.BEFORE_TIMESTAMP, 10), ['old']),  # valid_to < ts
+        (_version_config(VersioningMode.ON_OR_AFTER_TIMESTAMP, 6), ['current', 'mid']),  # valid_from >= ts
+    ])
+    def test_engine_keeps_only_results_in_the_requested_version(self, versioning, expected):
+        _Custom.results = list(_VERSIONS)
+        assert _ids(_run(_engine(versioning=versioning))) == expected
+
+    def test_default_versioning_from_global_config_filters_results(self):
+        _Custom.results = list(_VERSIONS)
+        with patch.object(GraphRAGConfig, '_enable_versioning', True):
+            nodes = _run(_engine(versioning=None))
+        assert _ids(nodes) == ['current']
+
+    def test_version_filter_and_user_filter_must_both_match(self):
         _Custom.results = [
-            _result('current', Versioning(valid_from=1, valid_to=TIMESTAMP_UPPER_BOUND)),
-            _result('old', Versioning(valid_from=1, valid_to=5)),
+            _result('hit', valid_from=1, valid_to=50, metadata={'colour': 'blue'}),
+            _result('wrong_colour', valid_from=1, valid_to=50, metadata={'colour': 'red'}),
+            _result('wrong_time', valid_from=60, valid_to=70, metadata={'colour': 'blue'}),
+        ]
+        user_filter = FilterConfig(MetadataFilter(key='colour', value='blue'))
+        engine = _engine(versioning=_version_config(VersioningMode.AT_TIMESTAMP, 10), filter_config=user_filter)
+        assert _ids(_run(engine)) == ['hit']
+
+
+class TestBuiltInBesideCustom:
+    @pytest.fixture
+    def built_in_seen(self):
+        seen = []
+
+        def fake_retrieve(self, query_bundle):
+            seen.append(self)
+            return [
+                NodeWithScore(node=TextNode(text=r.model_dump_json()), score=1.0)
+                for r in (_result('builtin', valid_from=1, valid_to=5), _result('builtin_current'))
+            ]
+
+        with patch.object(ChunkBasedSearch, '_retrieve', fake_retrieve):
+            yield seen
+
+    @staticmethod
+    def _both():
+        return [
+            WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch),
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'my_opt': 'mine'}),
         ]
 
-    def test_versioning_on_keeps_only_current_result(self, two_versions):
-        nodes = _run(_engine(versioning=True))
-        assert self._source_ids(nodes) == ['current']
+    def test_both_get_the_same_tenant_stores_and_filter(self, built_in_seen):
+        _Custom.results = [_result('custom_current')]
+        _run(_engine(tenant_id='t1', versioning=True, retrievers=self._both()))
+        built_in, custom = built_in_seen[0], _Custom.instances[0]
+        assert isinstance(built_in.graph_store, MultiTenantGraphStore)
+        assert built_in.graph_store.tenant_id.value == 't1'
+        assert custom.graph_store.tenant_id.value == 't1'
+        assert built_in.graph_store is custom.graph_store
+        assert built_in.vector_store is custom.vector_store
+        assert built_in.filter_config is custom.filter_config
+        assert built_in.entity_contexts is custom.entity_contexts
+        assert custom.my_opt == 'mine'
 
-    def test_versioning_off_keeps_both_results(self, two_versions):
-        nodes = _run(_engine(versioning=False))
-        assert sorted(self._source_ids(nodes)) == ['current', 'old']
+    def test_version_filter_applies_to_both_retrievers_results(self, built_in_seen):
+        _Custom.results = [_result('custom_current'), _result('custom_old', valid_from=1, valid_to=5)]
+        nodes = _run(_engine(versioning=True, retrievers=self._both()))
+        assert _ids(nodes) == ['builtin_current', 'custom_current']
+
+    def test_without_versioning_all_results_come_back(self, built_in_seen):
+        _Custom.results = [_result('custom_current'), _result('custom_old', valid_from=1, valid_to=5)]
+        nodes = _run(_engine(versioning=False, retrievers=self._both()))
+        assert _ids(nodes) == ['builtin', 'builtin_current', 'custom_current', 'custom_old']
+
+    def test_custom_kwargs_do_not_reach_the_built_in(self, built_in_seen):
+        _run(_engine(retrievers=self._both()))
+        assert not hasattr(built_in_seen[0], 'my_opt')
+
+    def test_two_custom_classes_share_objects_but_not_kwargs(self):
+        retrievers = [
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'my_opt': 'a'}),
+            WeightedTraversalBasedRetriever(retriever=_CustomB, retriever_kwargs={'my_opt': 'b'}),
+        ]
+        _Custom.results = []  # both classes read this list; empty avoids merging duplicate results
+        _run(_engine(tenant_id='t1', versioning=True, retrievers=retrievers))
+        first, second = _Custom.instances[0], _CustomB.instances[0]
+        assert (first.my_opt, second.my_opt) == ('a', 'b')
+        assert first.graph_store is second.graph_store
+        assert first.filter_config is second.filter_config
+        assert first.entity_contexts is second.entity_contexts
+        assert first.graph_store.tenant_id.value == 't1'
+
+    def test_reserved_kwarg_in_a_later_entry_raises_when_the_entry_is_built(self):
+        # The clash is found at construction, so no engine and no retriever exist yet
+        with pytest.raises(ValueError, match='graph_store'):
+            WeightedTraversalBasedRetriever(retriever=_CustomB, retriever_kwargs={'graph_store': object()})
+        assert _Custom.instances == [] and _CustomB.instances == []
