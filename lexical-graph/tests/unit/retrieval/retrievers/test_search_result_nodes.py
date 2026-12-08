@@ -28,7 +28,7 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_bas
     CompositeTraversalBasedRetriever,
 )
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.search_result_nodes import (
-    MalformedSearchResultNodeError, validate_search_result_node,
+    MAX_ERRORS_KEPT, MAX_TEXT_SHOWN, MalformedSearchResultNodeError, validate_search_result_node,
 )
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever import (
     TraversalBasedBaseRetriever,
@@ -89,6 +89,7 @@ def test_plain_text_names_retriever_index_fix_and_text():
     assert lines[3] == "node.text starts with: 'hello'"
     assert isinstance(err, ValueError)
     assert (err.retriever_name, err.index) == ('MyRetriever', 0)
+    assert err.errors == ['(whole node): node.text is not valid JSON']
 
 
 def test_invalid_json():
@@ -160,6 +161,21 @@ def test_errors_list_is_capped_at_50_plus_a_count_line():
     assert len(err.errors) <= 51
     assert err.errors[-1].startswith('(+') and err.errors[-1].endswith(' more)')
     assert len(str(err)) < 1500
+
+
+def test_a_huge_number_of_errors_is_counted_but_only_a_few_kept_and_no_value_leaks():
+    secret = 'SECRET-VALUE-0xDEADBEEF'
+    bad_topics = 100_000
+    # padding pushes the bad values past the 200-character snippet; each topic lacks 'topic'
+    payload = {
+        'source': {'sourceId': 'p' * MAX_TEXT_SHOWN, 'metadata': {}, 'versioning': {}},
+        'topics': [{'topicId': secret} for _ in range(bad_topics)],
+    }
+    err = _check(json.dumps(payload))
+    assert f'(+{bad_topics - 3} more)' in str(err)
+    assert len(err.errors) == MAX_ERRORS_KEPT + 1
+    assert err.errors[-1] == f'(+{bad_topics - MAX_ERRORS_KEPT} more)'
+    assert not _leaks(err, secret)
 
 
 def test_adapter_hint_only_for_not_json_or_no_text():

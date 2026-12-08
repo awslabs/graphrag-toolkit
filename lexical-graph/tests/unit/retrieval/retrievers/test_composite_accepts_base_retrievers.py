@@ -3,6 +3,7 @@
 
 """Tests that the weighted composite accepts any BaseRetriever instance."""
 
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,6 +22,7 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_bas
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.search_result_nodes import MalformedSearchResultNodeError
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 
+_COMPOSITE_LOGGER = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever'
 _BASE_MODULE = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever'
 
 
@@ -85,14 +87,26 @@ def test_base_retriever_instance_is_used_as_is():
 
 def test_weighted_base_retriever_instance_ignores_reserved_kwargs():
     instance = _SearchResultRetriever()
-    composite = _composite([
-        WeightedTraversalBasedRetriever(retriever=instance, retriever_kwargs={'graph_store': 1})
-    ])
+    weighted = WeightedTraversalBasedRetriever(retriever=instance, retriever_kwargs={'graph_store': 1})
+    composite = _composite([weighted])
     result = composite._get_search_results_for_query(QueryBundle('q'))
     assert len(result.results) == 1
 
 
-def test_class_form_with_reserved_kwargs_still_raises():
-    composite = _composite([WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, retriever_kwargs={'graph_store': 1})])
+def test_instance_form_logs_the_ignored_kwargs_keys_only(caplog):
+    with caplog.at_level(logging.WARNING, logger=_COMPOSITE_LOGGER):
+        WeightedTraversalBasedRetriever(retriever=_SearchResultRetriever(), retriever_kwargs={'graph_store': 'SECRET-VALUE'})
+    assert "['graph_store']" in caplog.text
+    assert 'SECRET-VALUE' not in caplog.text
+
+
+def test_retriever_kwargs_is_a_copy_of_the_callers_dict():
+    kwargs = {}
+    weighted = WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, retriever_kwargs=kwargs)
+    kwargs['graph_store'] = 1
+    assert weighted.retriever_kwargs == {}
+
+
+def test_class_form_with_reserved_kwargs_raises_when_constructed():
     with pytest.raises(ValueError, match='must not set'):
-        composite._get_search_results_for_query(QueryBundle('q'))
+        WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, retriever_kwargs={'graph_store': 1})
