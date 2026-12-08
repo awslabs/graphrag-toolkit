@@ -32,7 +32,7 @@ Use the class form or the adapter. The instance form is for special cases.
 
 ### Quick start
 
-The examples on this page run in order, and later ones use names from earlier ones. They assume that `graph_store` and `vector_store` already exist, as in [Traversal-Based Search](/graphrag-toolkit/lexical-graph/traversal-based-search/#example).
+The examples on this page run in order, and later ones use names from earlier ones. They assume that `graph_store` and `vector_store` already exist, as in [Traversal-Based Search](/graphrag-toolkit/lexical-graph/traversal-based-search/#example). The examples that call `retrieve` or `query` need the same model access as any other search (Amazon Bedrock by default): the engine calls the LLM to find keywords for the question, even when it only has an adapter.
 
 The most common case is a retriever you already have. Wrap it in `ExternalRetrieverAdapter` and add it to the `retrievers` list:
 
@@ -165,7 +165,9 @@ A query with no such label, or with the label written without backticks, is not 
 
 #### Weights and retriever_kwargs
 
-The weight scales `max_search_results` for that retriever. With `weight=0.5` and the default `max_search_results` of 5, your retriever gets 3.
+The weight scales `max_search_results` for that retriever. With `weight=0.5` and the default `max_search_results` of 5, your retriever gets 3. If `max_search_results` is `None` (no limit), the weight has nothing to scale, and your retriever gets `None` too.
+
+A weight must be a number of 0 or more. A negative, `NaN`, infinite, text or `bool` weight raises a `ValueError` when you build the `WeightedTraversalBasedRetriever`. A weight of 0 gives that retriever no results.
 
 `retriever_kwargs` are extra constructor arguments for your class. They win over the values the composite sets, for example `max_search_results`. If you set `max_search_results` there, the weight no longer has any effect on that retriever.
 
@@ -210,6 +212,8 @@ An instance gets no weight, so use `max_results` to limit how many results the a
 Use the adapter inside `for_traversal_based_search(retrievers=[...])`. Do not pass it as `LexicalGraphQueryEngine(retriever=adapter)`. That form skips the composite, so the nodes are not merged, filtered or formatted. They reach the prompt as raw JSON.
 
 Do not wrap a built-in retriever in the adapter. Pass its class instead.
+
+A retriever class that is not a `TraversalBasedBaseRetriever` subclass, such as a plain LlamaIndex retriever class, raises a `TypeError` when you build the `WeightedTraversalBasedRetriever`. The composite builds classes with graph arguments, which only graph retrievers accept. Pass an instance wrapped in the adapter instead: `ExternalRetrieverAdapter(your_retriever)`.
 
 ### The node contract
 
