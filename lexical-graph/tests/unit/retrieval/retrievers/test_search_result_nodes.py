@@ -1,8 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for retrieval/retrievers/search_result_nodes (clear error for malformed nodes)."""
+"""Tests for retrieval/retrievers/search_result_nodes: the clear error for malformed retriever nodes.
 
+Covers the message, odd inputs, size limits, no leak of node text, no chaining, position and
+retriever name through the composite, parallel retrievers and the real output of the built-ins.
+"""
+
+import ast
 import json
 import traceback
 from types import SimpleNamespace
@@ -13,7 +18,11 @@ from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from pydantic import ValidationError
 
 from graphrag_toolkit.lexical_graph.retrieval.model import (
-    EntityContexts, SearchResult, Source, Statement, Topic, Versioning,
+    Chunk, EntityContexts, SearchResult, SearchResultCollection, Source, Statement, Topic, Versioning,
+)
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import (
+    ChunkBasedSearch, ChunkBasedSemanticSearch, EntityBasedSearch, EntityContextSearch,
+    EntityNetworkSearch, TopicBasedSearch, TopicBeamSearch,
 )
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever import (
     CompositeTraversalBasedRetriever,
@@ -30,6 +39,7 @@ VALID = (
     '{"source": {"sourceId": "s1", "metadata": {}, "versioning": {}}, '
     '"topics": [{"topic": "t", "topicId": "t1", "statements": [{"statement": "hello"}]}]}'
 )
+HEAD = '{"source": {"sourceId": "s", "metadata": {}, "versioning": {}}, "topics": ['
 
 
 def _node(text):
@@ -46,11 +56,22 @@ def _lines(err):
     return str(err).split('\n')
 
 
+def _snippet(err):
+    """The node text the message shows after 'node.text starts with:', as the original string."""
+    body = _lines(err)[-1][len('node.text starts with: '):]
+    return ast.literal_eval(body[:-3] if body.endswith('...') else body)
+
+
+def _leaks(err, secret):
+    shown = [str(err), repr(err.args), repr(err.errors), ''.join(traceback.format_exception(err))]
+    return any(secret in blob for blob in shown)
+
+
+# ---- the message ----
+
 def test_valid_minimal_example_returns_search_result():
     result = validate_search_result_node(_node(VALID), 'MyRetriever', 0)
     assert isinstance(result, SearchResult)
-    assert result.source.sourceId == 's1'
-    # same text as the real models give
     built = SearchResult(
         source=Source(sourceId='s1', versioning=Versioning()),
         topics=[Topic(topic='t', topicId='t1', statements=[Statement(statement='hello')])],
@@ -63,14 +84,15 @@ def test_plain_text_names_retriever_index_fix_and_text():
     lines = _lines(err)
     assert "Retriever 'MyRetriever' returned a malformed node at index 0 (0-based)" in lines[0]
     assert '(whole node): node.text is not valid JSON' in lines[0]
+    assert 'Expected node.text to be JSON for a lexical-graph SearchResult' in lines[1]
     assert 'ExternalRetrieverAdapter' in lines[2]
     assert lines[3] == "node.text starts with: 'hello'"
+    assert isinstance(err, ValueError)
     assert (err.retriever_name, err.index) == ('MyRetriever', 0)
 
 
 def test_invalid_json():
-    err = _check('{"source": ')
-    assert 'node.text is not valid JSON' in str(err)
+    assert 'node.text is not valid JSON' in str(_check('{"source": '))
 
 
 def test_empty_text_has_no_snippet_line():
@@ -90,8 +112,7 @@ def test_empty_object_reports_missing_source():
 
 def test_missing_versioning_names_the_path():
     text = '{"source": {"sourceId": "s1", "metadata": {}}, "topics": []}'
-    msg = str(_check(text))
-    assert 'source.Source.versioning: Field required' in msg
+    assert 'source.Source.versioning: Field required' in str(_check(text))
 
 
 @pytest.mark.parametrize('text, path', [
@@ -99,6 +120,9 @@ def test_missing_versioning_names_the_path():
     ('{"source": {"sourceId": "s", "versioning": {}}, "score": "0.5"}', 'score: Input should be a valid number'),
     ('{"source": {"sourceId": "s", "versioning": {}}, "topics": [{"topic": "t", "topicId": "i", '
      '"statements": [{"statement": 5}]}]}', 'topics.0.statements.0'),
+    (HEAD + '{"topic": "t", "topicId": "i", "statements": []}, {"topic": 5, "topicId": "i", "statements": []}]}',
+     'topics.1.topic'),
+    (HEAD + '{"topicId": "i", "statements": []}]}', 'topics.0.topic: Field required'),
 ])
 def test_wrong_types_name_the_field_path(text, path):
     assert path in _lines(_check(text))[0]
@@ -130,57 +154,6 @@ def test_many_errors_show_three_and_a_count():
     assert _lines(err)[0].count(': ') >= 3
 
 
-def test_error_is_value_error_and_does_not_chain_the_pydantic_error():
-    err = _check('hello')
-    assert isinstance(err, ValueError)
-    assert err.__cause__ is None
-    assert err.__suppress_context__ is True
-    assert err.__context__ is None
-
-
-def test_secret_after_char_200_is_nowhere_in_the_error():
-    secret = 'SECRET-AFTER-200'
-    text = ('{"source": {"sourceId": "s", "versioning": {}}, "topics": [], "pad": "' + 'x' * 300
-            + '", "score": "' + secret + '"}')
-    assert text.index(secret) > 200
-    err = _check(text)
-    shown = [str(err), repr(err.args), repr(err.errors), ''.join(traceback.format_exception(err))]
-    assert 'score: Input should be a valid number' in str(err)
-    for blob in shown:
-        assert secret not in blob
-
-
-def test_long_text_is_cut_at_200_characters():
-    msg = str(_check('A' * 5000))
-    assert 'A' * 200 in msg
-    assert 'A' * 201 not in msg
-    assert msg.endswith("'...")
-
-
-def test_bad_values_are_not_copied_into_the_message():
-    text = '{"source": {"sourceId": "SECRET-123", "metadata": {}, "versioning": {"valid_to": "SECRET-456"}}}'
-    err = _check(text)
-    first = _lines(err)[0]
-    assert 'valid_to' in first
-    assert 'SECRET' not in first and 'input_value' not in first
-    assert 'SECRET' not in repr(err.errors)
-
-
-def test_unicode_text_is_cut_by_characters():
-    msg = str(_check('é' * 300))
-    assert 'é' * 200 in msg
-    assert 'é' * 201 not in msg
-
-
-@pytest.mark.parametrize('node', [SimpleNamespace(text=None), SimpleNamespace(), SimpleNamespace(text=5)])
-def test_node_without_text(node):
-    with pytest.raises(MalformedSearchResultNodeError) as exc:
-        validate_search_result_node(node, 'R', 3)
-    assert 'node has no text' in str(exc.value)
-    assert 'index 3' in str(exc.value)
-    assert 'node.text starts with' not in str(exc.value)
-
-
 def test_errors_list_is_capped_at_50_plus_a_count_line():
     topics = ','.join(['5'] * 20000)
     err = _check('{"source": {"sourceId": "s", "versioning": {}}, "topics": [' + topics + ']}')
@@ -203,8 +176,118 @@ def test_adapter_hint_only_for_not_json_or_no_text():
 def test_retriever_name_is_quoted_so_a_newline_cannot_split_line_1():
     with pytest.raises(MalformedSearchResultNodeError) as exc:
         validate_search_result_node(_node('hello'), 'Evil\nInjected line', 0)
-    first = str(exc.value).split('\n')[0]
-    assert "'Evil\\nInjected line'" in first
+    assert "'Evil\\nInjected line'" in str(exc.value).split('\n')[0]
+
+
+# ---- odd inputs ----
+
+@pytest.mark.parametrize('text', [
+    'héllo wörld', '日本語のテキスト', '😀' * 10, 'مرحبا', 'a\u0000b', 'tab\tnew\nline',
+])
+def test_unicode_and_control_text_gives_the_clear_error(text):
+    err = _check(text)
+    assert 'node.text is not valid JSON' in str(err)
+    assert _snippet(err) == text
+
+
+def test_lone_surrogate_gives_the_clear_error_not_a_crash():
+    assert "Retriever 'MyRetriever'" in str(_check('\ud800'))
+
+
+def test_valid_unicode_json_passes():
+    text = VALID.replace('hello', '日本語 😀 é')
+    assert validate_search_result_node(_node(text), 'R', 0).topics[0].statements[0].statement == '日本語 😀 é'
+
+
+def test_deeply_nested_json_does_not_crash():
+    err = _check('[' * 200000)
+    assert 'node.text is not valid JSON' in str(err)
+    assert len(str(err)) < 2000
+
+
+@pytest.mark.parametrize('node', [
+    SimpleNamespace(text=None), SimpleNamespace(), SimpleNamespace(text=5),
+    SimpleNamespace(text=b'{}'), SimpleNamespace(text=['a']), None,
+])
+def test_node_without_text(node):
+    with pytest.raises(MalformedSearchResultNodeError) as exc:
+        validate_search_result_node(node, 'R', 3)
+    assert 'node has no text' in str(exc.value)
+    assert 'index 3' in str(exc.value)
+    assert 'node.text starts with' not in str(exc.value)
+
+
+def test_only_validation_errors_are_wrapped():
+    with patch.object(SearchResult, 'model_validate_json', side_effect=RuntimeError('boom')):
+        with pytest.raises(RuntimeError, match='boom'):
+            validate_search_result_node(_node(VALID), 'R', 0)
+    with patch.object(SearchResult, 'model_validate_json', side_effect=ValueError('plain')):
+        with pytest.raises(ValueError) as exc:
+            validate_search_result_node(_node(VALID), 'R', 0)
+    assert not isinstance(exc.value, MalformedSearchResultNodeError)
+
+
+def test_error_raised_while_reading_text_is_not_hidden():
+    class Boom:
+        @property
+        def text(self):
+            raise RuntimeError('cannot read text')
+
+    with pytest.raises(RuntimeError, match='cannot read text'):
+        validate_search_result_node(Boom(), 'R', 0)
+
+
+# ---- size limits and no leak of node text ----
+
+@pytest.mark.parametrize('char', ['A', 'é', '😀', '\n', '"', '\\'])
+def test_message_shows_exactly_200_characters_of_a_long_text(char):
+    text = char * 5000
+    err = _check(text)
+    assert _snippet(err) == text[:200]
+    assert str(err).endswith('...')
+
+
+def test_text_of_exactly_200_characters_is_not_marked_cut():
+    text = '{' + 'x' * 199
+    err = _check(text)
+    assert _snippet(err) == text
+    assert not str(err).endswith('...')
+
+
+def test_text_after_char_200_is_nowhere_in_the_error():
+    secret = 'SECRET-AFTER-200'
+    text = ('{"source": {"sourceId": "s", "versioning": {}}, "topics": [], "pad": "' + 'x' * 300
+            + '", "score": "' + secret + '"}')
+    assert text.index(secret) > 200
+    err = _check(text)
+    assert 'score: Input should be a valid number' in str(err)
+    assert not _leaks(err, secret)
+
+
+def test_late_bad_value_in_a_long_text_is_not_copied():
+    text = (HEAD + '{"topic": "' + 'p' * 400 + '", "topicId": "i", '
+            '"statements": [{"statement": "SECRETVALUE", "score": "not-a-number"}]}]}')
+    err = _check(text)
+    assert 'score' in str(err)
+    assert not _leaks(err, 'SECRETVALUE')
+
+
+def test_bad_values_are_not_copied_into_the_message():
+    text = '{"source": {"sourceId": "SECRET-123", "metadata": {}, "versioning": {"valid_to": "SECRET-456"}}}'
+    err = _check(text)
+    first = _lines(err)[0]
+    assert 'valid_to' in first
+    assert 'SECRET' not in first and 'input_value' not in first
+    assert 'SECRET' not in repr(err.errors)
+
+
+# ---- no chaining ----
+
+def test_error_does_not_chain_the_pydantic_error():
+    err = _check('hello')
+    assert err.__cause__ is None
+    assert err.__suppress_context__ is True
+    assert err.__context__ is None
 
 
 # ---- through the composite ----
@@ -225,6 +308,10 @@ class BadRetriever(_Named):
     pass
 
 
+class ThirdRetriever(_Named):
+    pass
+
+
 def _sub(cls, texts):
     # real named subclass, retrieve() is mocked on the instance
     sub = cls.__new__(cls)
@@ -239,82 +326,134 @@ def _composite(subs, **kw):
             MagicMock(spec=DummyGraphStore), MagicMock(), retrievers=subs, **kw)
 
 
+def _run(comp):
+    return comp._get_search_results_for_query(QueryBundle('q'))
+
+
 def test_composite_plain_text_names_the_sub_retriever():
-    comp = _composite([_sub(BadRetriever, ['hello'])])
     with pytest.raises(MalformedSearchResultNodeError) as exc:
-        comp._get_search_results_for_query(QueryBundle('q'))
+        _run(_composite([_sub(BadRetriever, ['hello'])]))
     assert "Retriever 'BadRetriever'" in str(exc.value)
     assert 'index 0' in str(exc.value)
 
 
 def test_composite_index_is_position_inside_that_retriever():
-    comp = _composite([_sub(GoodRetriever, [VALID, 'bad', VALID])])
     with pytest.raises(MalformedSearchResultNodeError) as exc:
-        comp._get_search_results_for_query(QueryBundle('q'))
+        _run(_composite([_sub(GoodRetriever, [VALID, 'bad', VALID])]))
     assert exc.value.index == 1
     comp = _composite([_sub(GoodRetriever, [VALID, VALID, VALID]), _sub(BadRetriever, [VALID, 'bad'])])
     with pytest.raises(MalformedSearchResultNodeError) as exc:
-        comp._get_search_results_for_query(QueryBundle('q'))
+        _run(comp)
     assert (exc.value.retriever_name, exc.value.index) == ('BadRetriever', 1)
 
 
-def test_composite_parallel_error_names_the_bad_retriever_every_time():
-    for _ in range(20):
-        comp = _composite([_sub(GoodRetriever, [VALID]), _sub(BadRetriever, ['bad'])], num_workers=2)
+@pytest.mark.parametrize('position', [0, 1, 99])
+def test_composite_one_bad_node_among_many_names_its_position(position):
+    texts = [VALID] * 100
+    texts[position] = 'not json'
+    with pytest.raises(MalformedSearchResultNodeError) as exc:
+        _run(_composite([_sub(BadRetriever, texts)]))
+    assert exc.value.index == position
+
+
+@pytest.mark.parametrize('bad_slot', [0, 1, 2])
+def test_composite_parallel_retrievers_name_the_bad_one_in_every_slot(bad_slot):
+    classes = [GoodRetriever, BadRetriever, ThirdRetriever]
+    for _ in range(10):
+        subs = [_sub(c, ['plain text'] if i == bad_slot else [VALID] * 3) for i, c in enumerate(classes)]
         with pytest.raises(MalformedSearchResultNodeError) as exc:
-            comp._get_search_results_for_query(QueryBundle('q'))
-        assert exc.value.retriever_name == 'BadRetriever'
+            _run(_composite(subs, num_workers=3))
+        assert exc.value.retriever_name == classes[bad_slot].__name__
+
+
+def test_composite_two_bad_retrievers_report_the_first_in_retriever_order():
+    subs = [_sub(GoodRetriever, [VALID]), _sub(BadRetriever, ['bad']), _sub(ThirdRetriever, [VALID, 'bad'])]
+    for _ in range(10):
+        with pytest.raises(MalformedSearchResultNodeError) as exc:
+            _run(_composite(subs, num_workers=3))
+        assert (exc.value.retriever_name, exc.value.index) == ('BadRetriever', 0)
 
 
 def test_composite_keeps_result_order():
     a = VALID.replace('"s1"', '"a"')
     b = VALID.replace('"s1"', '"b"')
     comp = _composite([_sub(GoodRetriever, [a]), _sub(BadRetriever, [b])], num_workers=2)
-    ids = [r.source.sourceId for r in comp._get_search_results_for_query(QueryBundle('q')).results]
-    assert ids == ['a', 'b']
+    assert [r.source.sourceId for r in _run(comp).results] == ['a', 'b']
+
+
+def test_composite_empty_retriever_among_good_ones_is_fine():
+    comp = _composite([_sub(GoodRetriever, []), _sub(BadRetriever, [VALID])])
+    assert len(_run(comp).results) == 1
+
+
+def test_composite_does_not_turn_a_retriever_failure_into_the_node_error():
+    sub = _sub(GoodRetriever, [])
+    sub.retrieve = MagicMock(side_effect=RuntimeError('graph is down'))
+    with pytest.raises(RuntimeError, match='graph is down'):
+        _run(_composite([sub]))
 
 
 def test_composite_string_source_raises_new_error_not_attribute_error():
     comp = _composite([_sub(BadRetriever, ['{"source": "doc1", "topics": []}'])])
     with pytest.raises(MalformedSearchResultNodeError) as exc:
-        comp._get_search_results_for_query(QueryBundle('q'))
+        _run(comp)
+    assert "Retriever 'BadRetriever'" in str(exc.value)
     assert 'got a string' in str(exc.value)
 
 
-# ---- real built-in output (_retrieve of a TraversalBasedBaseRetriever) ----
+# ---- real built-in output (retrieve() of each built-in retriever) ----
 
-class RealOutputRetriever(_Named):
-    def do_graph_search(self, query_bundle, start_node_ids):
-        from graphrag_toolkit.lexical_graph.retrieval.model import SearchResultCollection, Chunk
-        result = SearchResult(
-            source=Source(sourceId='s1', metadata={'k': 'v'}, versioning=Versioning()),
-            topics=[Topic(topic='t', topicId='t1', chunks=[Chunk(chunkId='c1')],
-                          statements=[Statement(statementId='st1', statement='hello', chunkId='c1', score=0.5)])],
-            score=0.5,
-        )
-        return SearchResultCollection(results=[result], entity_contexts=self.entity_contexts)
+BUILT_INS = [ChunkBasedSearch, ChunkBasedSemanticSearch, EntityBasedSearch, EntityContextSearch,
+             EntityNetworkSearch, TopicBasedSearch, TopicBeamSearch]
 
 
-def _real_output(**kw):
-    # keywords already set: skips the keyword/entity lookup in _init (needs the graph and an LLM)
-    r = RealOutputRetriever(MagicMock(spec=DummyGraphStore), MagicMock(),
-                            entity_contexts=EntityContexts(keywords=['k']), **kw)
-    return r.retrieve(QueryBundle('q'))
+def _builtin(cls, **kw):
+    """A real built-in whose graph search returns real result objects; returns (retriever, nodes)."""
+    collection = SearchResultCollection(results=[
+        SearchResult(
+            source=Source(sourceId=f'src-{cls.__name__}', metadata={'author': 'a', 'year': 2024},
+                          versioning=Versioning(valid_from=1700000000000, valid_to=1800000000000)),
+            topics=[Topic(topic='Topic é', topicId='tp1', chunks=[Chunk(chunkId='c1', value='chunk text')],
+                          statements=[Statement(statementId='st1', statement='A statement.',
+                                                chunkId='c1', score=0.75)])],
+            score=0.9),
+        SearchResult(source=Source(sourceId='src2', metadata={}, versioning=Versioning()), topics=[], score=0.1),
+    ], entity_contexts=EntityContexts(keywords=['k']))
+    with patch('graphrag_toolkit.lexical_graph.retrieval.retrievers.'
+               'traversal_based_base_retriever.ChunkStoreFactory'):
+        retriever = cls(MagicMock(spec=DummyGraphStore), MagicMock(),
+                        entity_contexts=EntityContexts(keywords=['k']), **kw)
+    with patch.object(cls, '_init'), patch.object(cls, 'get_start_node_ids', return_value=['n1']), \
+            patch.object(cls, 'do_graph_search', return_value=collection):
+        return retriever, retriever.retrieve(QueryBundle('q'))
 
 
-def test_real_raw_output_passes_through_the_composite():
-    nodes = _real_output(processors=[], formatting_processors=[])
-    sub = _sub(RealOutputRetriever, [])
-    sub.retrieve = MagicMock(return_value=nodes)
-    result = _composite([sub])._get_search_results_for_query(QueryBundle('q')).results
-    assert result == [SearchResult.model_validate_json(nodes[0].node.text)]
-    assert isinstance(result[0].source, Source)
+@pytest.mark.parametrize('cls', BUILT_INS, ids=lambda c: c.__name__)
+def test_builtin_raw_output_equals_the_plain_parse_alone_and_through_the_composite(cls):
+    retriever, nodes = _builtin(cls, processors=[], formatting_processors=[])
+    assert len(nodes) == 2
+    for i, n in enumerate(nodes):
+        checked = validate_search_result_node(n.node, cls.__name__, i, require_source_object=True)
+        assert checked == SearchResult.model_validate_json(n.node.text)
+        assert isinstance(checked.source, Source)
+    retriever.retrieve = MagicMock(return_value=nodes)
+    results = _run(_composite([retriever])).results
+    assert [r.source.sourceId for r in results] == [f'src-{cls.__name__}', 'src2']
 
 
-def test_real_default_formatted_output_has_string_source():
-    nodes = _real_output(processors=[])
-    text = nodes[0].node.text
-    assert isinstance(json.loads(text)['source'], str)
+def test_corrupted_builtin_node_names_the_builtin_and_position():
+    retriever, nodes = _builtin(TopicBasedSearch, processors=[], formatting_processors=[])
+    nodes[1] = NodeWithScore(node=_node('{"source": {"sourceId": "s"}, "topics": []}'), score=0.1)
+    retriever.retrieve = MagicMock(return_value=nodes)
+    with pytest.raises(MalformedSearchResultNodeError) as exc:
+        _run(_composite([_sub(GoodRetriever, [VALID]), retriever]))
+    assert (exc.value.retriever_name, exc.value.index) == ('TopicBasedSearch', 1)
+    assert 'source.Source.versioning: Field required' in str(exc.value)
+
+
+def test_builtin_default_formatted_output_has_string_source():
+    _, nodes = _builtin(ChunkBasedSearch, processors=[])
+    assert isinstance(json.loads(nodes[0].node.text)['source'], str)
     assert isinstance(validate_search_result_node(nodes[0].node, 'R', 0), SearchResult)
     with pytest.raises(MalformedSearchResultNodeError):
         validate_search_result_node(nodes[0].node, 'R', 0, require_source_object=True)

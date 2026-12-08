@@ -3,6 +3,7 @@
 
 """Tests for custom retrievers in CompositeTraversalBasedRetriever (class form, retriever_kwargs)."""
 
+import logging
 import math
 from unittest.mock import MagicMock, patch
 
@@ -21,6 +22,7 @@ from graphrag_toolkit.lexical_graph.retrieval.model import (
 from graphrag_toolkit.lexical_graph.retrieval.processors import FilterByMetadata
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search import ChunkBasedSearch
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever import (
+    RESERVED_RETRIEVER_KWARGS,
     CompositeTraversalBasedRetriever,
     WeightedTraversalBasedRetriever,
 )
@@ -30,6 +32,10 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_re
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 
 _BASE_MODULE = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever'
+_COMPOSITE_MODULE = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever'
+_RESERVED_KEYS = [
+    'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args', 'formatting_processors'
+]
 _MAX_RESULTS = 10
 
 
@@ -154,15 +160,16 @@ class TestRetrieverKwargs:
         assert built.args.reranker == 'model'
         assert built.args.max_search_results == math.ceil(_MAX_RESULTS * 2.0)
 
-    @pytest.mark.parametrize('key', ['graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args'])
-    def test_reserved_key_raises(self, key):
-        composite, *_ = _composite([
-            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={key: object()})
-        ])
+    @pytest.mark.parametrize('key', _RESERVED_KEYS)
+    def test_reserved_key_raises_at_construction(self, key):
+        # No composite and no query: the clash is caught when the weighted entry is built
         with pytest.raises(ValueError, match=key) as excinfo:
-            composite._get_search_results_for_query(QueryBundle('q'))
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={key: object()})
         assert '_Custom' in str(excinfo.value)
         assert _Custom.instances == []
+
+    def test_reserved_set_is_exactly_the_documented_keys(self):
+        assert RESERVED_RETRIEVER_KWARGS == frozenset(_RESERVED_KEYS)
 
     def test_reserved_key_hidden_from_keys_still_raises(self):
         class Sneaky(dict):
@@ -171,25 +178,25 @@ class TestRetrieverKwargs:
 
         kwargs = Sneaky(graph_store=object())
         assert not kwargs.keys()
-        composite, *_ = _composite([WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs=kwargs)])
         with pytest.raises(ValueError, match='graph_store'):
-            composite._get_search_results_for_query(QueryBundle('q'))
-        assert _Custom.instances == []
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs=kwargs)
+
+    def test_kwargs_are_copied_to_a_plain_dict(self):
+        original = {'my_opt': 3}
+        wr = WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs=original)
+        assert type(wr.retriever_kwargs) is dict
+        assert wr.retriever_kwargs == original and wr.retriever_kwargs is not original
 
     def test_default_processors_include_filter_by_metadata(self):
         composite, *_ = _composite([_Custom])
         assert FilterByMetadata in composite.processors
 
     def test_all_clashing_keys_are_named(self):
-        composite, *_ = _composite([
+        with pytest.raises(ValueError) as excinfo:
             WeightedTraversalBasedRetriever(
                 retriever=_Custom, retriever_kwargs={'graph_store': 1, 'filter_config': 2, 'my_opt': 3}
             )
-        ])
-        with pytest.raises(ValueError) as excinfo:
-            composite._get_search_results_for_query(QueryBundle('q'))
         assert "['filter_config', 'graph_store']" in str(excinfo.value)
-
 
     def test_processors_kwarg_is_allowed_and_composite_still_filters(self):
         # `processors` is not reserved: the composite runs its own FilterByMetadata after the sub-retrievers
@@ -209,13 +216,10 @@ class TestRetrieverKwargs:
         assert len(built.retrieve(QueryBundle('q'))) == 2  # sub-retriever alone does not filter
         assert [n.node.metadata['result']['source']['sourceId'] for n in nodes] == ['keep']
 
-    def test_formatting_processors_override_reaches_class(self):
-        marker = object()
-        composite, *_ = _composite([
-            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'formatting_processors': [marker]})
-        ])
-        composite._get_search_results_for_query(QueryBundle('q'))
-        assert _Custom.instances[0].formatting_processors == [marker]
+    def test_formatting_processors_cannot_be_overridden(self):
+        # The composite switches sub-retriever formatting off on purpose, so a caller may not turn it back on
+        with pytest.raises(ValueError, match='formatting_processors'):
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'formatting_processors': [object()]})
 
     def test_formatting_processors_default_is_empty(self):
         composite, *_ = _composite([_Custom])
@@ -228,14 +232,27 @@ class TestRetrieverKwargs:
             WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs=bad)
         assert 'retriever_kwargs' in str(excinfo.value)
 
-    def test_bad_second_entry_builds_nothing(self):
-        composite, *_ = _composite([
-            WeightedTraversalBasedRetriever(retriever=_Custom),
-            WeightedTraversalBasedRetriever(retriever=_BuiltInLike, retriever_kwargs={'graph_store': 1}),
-        ])
+    def test_bad_entry_after_good_one_builds_nothing(self):
+        entries = [WeightedTraversalBasedRetriever(retriever=_Custom)]
         with pytest.raises(ValueError, match='_BuiltInLike'):
-            composite._get_search_results_for_query(QueryBundle('q'))
+            entries.append(WeightedTraversalBasedRetriever(retriever=_BuiltInLike, retriever_kwargs={'graph_store': 1}))
         assert _Custom.instances == [] and _BuiltInLike.instances == []
+
+    def test_kwargs_reach_only_the_class_that_has_them(self):
+        composite, *_ = _composite([
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'my_opt': 'x'}),
+            WeightedTraversalBasedRetriever(retriever=_BuiltInLike),
+        ])
+        composite._get_search_results_for_query(QueryBundle('q'))
+        assert _Custom.instances[0].my_opt == 'x'
+        assert _BuiltInLike.instances[0].my_opt is None
+
+    def test_kwargs_dict_is_not_changed_by_queries(self):
+        kwargs = {'my_opt': 1}
+        composite, *_ = _composite([WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs=kwargs)])
+        composite._get_search_results_for_query(QueryBundle('q'))
+        composite._get_search_results_for_query(QueryBundle('q'))
+        assert kwargs == {'my_opt': 1}
 
     def test_real_builtin_class_receives_kwargs(self):
         built = []
@@ -290,6 +307,14 @@ class TestDefaultBehaviorUnchanged:
             **sub_args
         )
 
+    def test_bare_class_and_bare_instance_still_work(self):
+        instance = MagicMock(spec=TraversalBasedBaseRetriever)
+        instance.retrieve.return_value = [_node('s')]
+        composite, *_ = _composite([_Custom, instance])
+        result = composite._get_search_results_for_query(QueryBundle('q'))
+        assert len(result.results) == 2
+        instance.retrieve.assert_called_once()
+
     def test_instance_form_ignores_kwargs(self):
         instance = MagicMock(spec=TraversalBasedBaseRetriever)
         instance.retrieve.return_value = [_node('s')]
@@ -298,3 +323,21 @@ class TestDefaultBehaviorUnchanged:
         ])
         result = composite._get_search_results_for_query(QueryBundle('q'))
         assert len(result.results) == 1
+
+    def test_instance_form_warns_naming_ignored_keys_not_values(self, caplog):
+        instance = MagicMock(spec=TraversalBasedBaseRetriever)
+        with caplog.at_level(logging.WARNING, logger=_COMPOSITE_MODULE):
+            WeightedTraversalBasedRetriever(
+                retriever=instance, retriever_kwargs={'reranker': 'secret-value', 'my_opt': 'other-secret'}
+            )
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == _COMPOSITE_MODULE]
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert 'my_opt' in message and 'reranker' in message
+        assert 'secret-value' not in message and 'other-secret' not in message
+
+    def test_instance_form_without_kwargs_does_not_warn(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=_COMPOSITE_MODULE):
+            WeightedTraversalBasedRetriever(retriever=MagicMock(spec=TraversalBasedBaseRetriever))
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'my_opt': 1})
+        assert caplog.records == []
