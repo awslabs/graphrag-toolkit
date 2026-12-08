@@ -5,7 +5,7 @@ from pipe import Pipe
 import logging
 import multiprocessing
 import pickle
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Executor, ProcessPoolExecutor
 from functools import partial
 from typing import List, Optional, Sequence, Any, cast, Callable, Generator, Union
 
@@ -88,6 +88,7 @@ def run_pipeline(
     cache_collection: Optional[str] = None,
     in_place: bool = True,
     num_workers: int = 1,
+    executor: Optional[Executor] = None,
     **kwargs: Any,
 ) -> Sequence[BaseNode]:
     transform: Callable[[List[BaseNode]], List[BaseNode]] = partial(
@@ -112,23 +113,43 @@ def run_pipeline(
             llm_concurrency.shutdown()
         return
 
-    # Use "spawn": a forked worker can inherit a held lock (e.g. a logging
-    # thread's) and deadlock. Spawn starts workers from a clean interpreter,
-    # which also drops the GraphRAGConfig singleton's programmatically-set
-    # values - so propagate a picklable snapshot via the worker initializer.
-    config_snapshot = GraphRAGConfig.get_config_snapshot()
-    logging_config = _picklable_logging_config(get_applied_logging_config())
-    with ProcessPoolExecutor(
-        max_workers=num_workers,
-        mp_context=multiprocessing.get_context('spawn'),
-        initializer=_init_worker,
-        initargs=(config_snapshot, logging_config),
-    ) as p:
+    # A caller that runs many batches (the build stage) passes its own pool so
+    # that the workers are started once per run rather than once per batch.
+    if executor is not None:
+        for processed_node_batch in executor.map(transform, node_batches):
+            for processed_node in processed_node_batch:
+                yield processed_node
+        return
+
+    with spawn_worker_pool(num_workers) as p:
         processed_node_batches = p.map(transform, node_batches)
         
     for processed_node_batch in processed_node_batches:
         for processed_node in processed_node_batch:
             yield processed_node
+
+def spawn_worker_pool(num_workers: int) -> ProcessPoolExecutor:
+    """Create the spawn-context process pool that `run_pipeline` runs batches on.
+
+    Use "spawn": a forked worker can inherit a held lock (e.g. a logging
+    thread's) and deadlock. Spawn starts workers from a clean interpreter,
+    which also drops the GraphRAGConfig singleton's programmatically-set
+    values - so propagate a picklable snapshot via the worker initializer.
+
+    The snapshot and the logging config are read when the pool is created, and
+    a worker applies them once, when it starts. A caller that keeps the pool
+    across batches therefore runs every batch with the configuration that was
+    in effect when the pool was created; a change made to GraphRAGConfig after
+    that reaches the workers only through a new pool.
+    """
+    config_snapshot = GraphRAGConfig.get_config_snapshot()
+    logging_config = _picklable_logging_config(get_applied_logging_config())
+    return ProcessPoolExecutor(
+        max_workers=num_workers,
+        mp_context=multiprocessing.get_context('spawn'),
+        initializer=_init_worker,
+        initargs=(config_snapshot, logging_config),
+    )
 
 def node_batcher(
         num_batches: int, nodes: Union[Sequence[BaseNode], List[Document]]
