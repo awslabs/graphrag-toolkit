@@ -46,22 +46,21 @@ class ReadOnlyVectorStore(VectorStore):
         Retrieves an index by its name, making it non-writeable.
 
         This method fetches an index from the inner system using the specified
-        index name and sets its `writeable` attribute to `False`. The modified
-        index is then returned.
+        index name and returns a copy with its `writeable` attribute set to `False`.
+        The inner store's index is not changed.
 
         Args:
             index_name: The name of the index to retrieve.
 
         Returns:
-            The requested index with its `writeable` attribute set to `False`.
+            A copy of the requested index with its `writeable` attribute set to `False`.
 
         Raises:
             KeyError: If the specified index name does not exist in the inner
                 system.
         """
         index = self.inner.get_index(index_name=index_name)
-        index.writeable = False
-        return index
+        return self._derived_index(index, writeable=False)
     
     def all_indexes(self) -> List[VectorIndex]:
         """

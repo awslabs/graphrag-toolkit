@@ -21,22 +21,28 @@ class MultiTenantVectorStore(VectorStore):
     @classmethod
     def wrap(cls, vector_store:VectorStore, tenant_id:TenantId):
         """
-        Wraps the given vector_store with a MultiTenantVectorStore if necessary, based on the
-        tenant_id provided. The method ensures that the given vector_store is returned as-is
-        if it corresponds to the default tenant or is already an instance of
-        MultiTenantVectorStore. Otherwise, it wraps the vector_store inside a
-        MultiTenantVectorStore with the given tenant_id.
+        Wraps the given vector_store in a MultiTenantVectorStore for the given tenant_id.
+
+        A store that is already a MultiTenantVectorStore for the same tenant is returned
+        as is. The default tenant is wrapped like any other tenant.
 
         Args:
-            vector_store: The vector_store to wrap if required.
-            tenant_id: The tenant identifier used to decide whether wrapping is necessary.
+            vector_store: The vector_store to wrap.
+            tenant_id: The tenant the wrapper serves.
 
         Returns:
-            The provided vector_store, wrapped in a MultiTenantVectorStore if necessary, or
-            the vector_store itself if no wrapping is required.
+            The wrapped vector_store, or the vector_store itself if it already wraps
+            the same tenant.
+
+        Raises:
+            ValueError: If the vector_store is already wrapped for a different tenant.
         """
         
         if isinstance(vector_store, MultiTenantVectorStore):
+            if vector_store.tenant_id != tenant_id:
+                raise ValueError(
+                    f"Vector store is already wrapped for tenant '{vector_store.tenant_id}', cannot wrap it for tenant '{tenant_id}'"
+                )
             return vector_store
         return MultiTenantVectorStore(inner=vector_store, tenant_id=tenant_id)
 
@@ -45,17 +51,19 @@ class MultiTenantVectorStore(VectorStore):
 
     def get_index(self, index_name):
         """
-        Retrieves an index from the inner object and associates it with the tenant ID.
+        Retrieves an index from the inner object and binds it to the tenant ID.
+
+        The index is a copy of the inner store's index, so other tenants that share
+        the inner store are not affected.
 
         Args:
             index_name: Name of the index to retrieve.
 
         Returns:
-            The index retrieved, with the tenant_id attribute set to the tenant ID.
+            A copy of the index with the tenant_id attribute set to the tenant ID.
         """
         index = self.inner.get_index(index_name=index_name)
-        index.tenant_id = self.tenant_id
-        return index
+        return self._derived_index(index, tenant_id=self.tenant_id)
     
     def all_indexes(self) -> List[VectorIndex]:
         """

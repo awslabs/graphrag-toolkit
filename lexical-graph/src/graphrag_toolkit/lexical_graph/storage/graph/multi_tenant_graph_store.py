@@ -24,24 +24,31 @@ class MultiTenantGraphStore(GraphStore):
     @classmethod
     def wrap(cls, graph_store:GraphStore, tenant_id:TenantId, labels:List[str]=LEXICAL_GRAPH_LABELS):
         """
-        Creates and returns a GraphStore instance, which can appropriately handle multi-tenancy
-        based on the tenant information provided. If the tenant is a default tenant, the original
-        graph store instance is returned as is. Otherwise, ensures that a MultiTenantGraphStore
-        instance is created and returned.
+        Wraps the given graph_store in a MultiTenantGraphStore for the given tenant_id.
+
+        A store that is already a MultiTenantGraphStore for the same tenant is returned
+        as is. The default tenant is wrapped like any other tenant; it only leaves
+        labels unchanged.
 
         Args:
-            graph_store (GraphStore): The graph store instance to be wrapped for multi-tenancy.
-            tenant_id (TenantId): The tenant identifier used to determine if multi-tenancy is
-                required.
+            graph_store (GraphStore): The graph store instance to be wrapped.
+            tenant_id (TenantId): The tenant the wrapper serves.
             labels (List[str]): A list of labels associated with the graph store. Defaults to
                 `LEXICAL_GRAPH_LABELS`.
 
         Returns:
-            GraphStore: The resulting graph store instance, either as-is or wrapped as a
-                MultiTenantGraphStore depending on tenant information.
+            GraphStore: The MultiTenantGraphStore, or the graph_store itself if it already
+                wraps the same tenant.
+
+        Raises:
+            ValueError: If the graph_store is already wrapped for a different tenant.
         """
         
         if isinstance(graph_store, MultiTenantGraphStore):
+            if graph_store.tenant_id != tenant_id:
+                raise ValueError(
+                    f"Graph store is already wrapped for tenant '{graph_store.tenant_id}', cannot wrap it for tenant '{tenant_id}'"
+                )
             return graph_store
         return MultiTenantGraphStore(inner=graph_store, tenant_id=tenant_id, labels=labels)
     

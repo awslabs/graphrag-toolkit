@@ -28,6 +28,7 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_re
 )
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
+from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import DummyVectorIndex
 from graphrag_toolkit.lexical_graph.storage.vector.multi_tenant_vector_store import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.storage.vector.read_only_vector_store import ReadOnlyVectorStore
 from graphrag_toolkit.lexical_graph.storage.vector.vector_store import VectorStore
@@ -196,6 +197,20 @@ class TestTenantStores:
         assert second.vector_store.inner.tenant_id.value == 't2'
         assert first.graph_store is not second.graph_store
         assert first.vector_store is not second.vector_store
+
+    def test_two_tenants_over_one_vector_store_each_see_their_own_tenant(self):
+        shared = VectorStore(indexes={'chunk': DummyVectorIndex(index_name='chunk')})
+        _run(_engine(tenant_id='t1', vector_store=shared))
+        _run(_engine(tenant_id='t2', vector_store=shared))
+
+        first, second = _Custom.instances
+        index_1 = first.vector_store.get_index('chunk')
+        index_2 = second.vector_store.get_index('chunk')
+        assert index_1.tenant_id.value == 't1'
+        assert index_2.tenant_id.value == 't2'
+        assert index_1.writeable is False and index_2.writeable is False
+        assert shared.get_index('chunk').tenant_id.is_default_tenant()
+        assert shared.get_index('chunk').writeable is True
 
 
 class TestTenantIds:

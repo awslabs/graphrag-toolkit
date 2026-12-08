@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from typing import Dict, Optional, List
+from typing import Dict, Optional, List, Tuple
 
 from graphrag_toolkit.lexical_graph.storage.constants import ALL_EMBEDDING_INDEXES
 from graphrag_toolkit.lexical_graph.storage.vector.vector_index import VectorIndex
 from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import DummyVectorIndex
 
-from llama_index.core.bridge.pydantic import BaseModel, Field
+from llama_index.core.bridge.pydantic import BaseModel, Field, PrivateAttr
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ class VectorStore(BaseModel):
             an empty dictionary.
     """
     indexes:Optional[Dict[str, VectorIndex]] = Field(description='Vector indexes', default_factory=dict)
+    _derived_indexes:Dict[str, Tuple[VectorIndex, VectorIndex]] = PrivateAttr(default_factory=dict)
 
     def __enter__(self):
         logger.debug(f'Entering {type(self).__name__}')
@@ -77,3 +78,15 @@ class VectorStore(BaseModel):
         """
         return list(self.indexes.values())
 
+    def _derived_index(self, source:VectorIndex, **update) -> VectorIndex:
+        """
+        Returns a copy of `source` with `update` applied, so a wrapper never changes
+        an index object that other wrappers share. The copy is kept per index name, so
+        its lazily created client is reused between calls; a new copy is made only when
+        the inner store hands out a different index object.
+        """
+        cached = self._derived_indexes.get(source.index_name)
+        if cached is None or cached[0] is not source:
+            cached = (source, source.copy_with(**update))
+            self._derived_indexes[source.index_name] = cached
+        return cached[1]

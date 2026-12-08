@@ -87,6 +87,32 @@ class VectorIndex(BaseModel):
             raise ValueError(f'Invalid index_name: must be one of {ALL_EMBEDDING_INDEXES}')
         return v
     
+    def copy_with(self, **update) -> 'VectorIndex':
+        """
+        Returns a shallow copy of this index with the given fields replaced.
+
+        Fields that hold clients or connections (for example the embed model or a
+        Neptune client) are shared with the original, not copied. Lazily created
+        private clients are reset on the copy, so the copy builds its own and never
+        closes the original's. An `initialized` flag is reset too, because it records
+        setup done for the original's underlying index name.
+
+        Args:
+            **update: Field values to set on the copy, such as `tenant_id` or `writeable`.
+
+        Returns:
+            VectorIndex: The copy. The original is not changed.
+        """
+        if 'initialized' in type(self).model_fields:
+            update.setdefault('initialized', False)
+        copy = self.model_copy(update=update)
+        if copy.__pydantic_private__ is not None:
+            copy.__pydantic_private__ = {
+                name: attr.get_default()
+                for name, attr in type(self).__private_attributes__.items()
+            }
+        return copy
+
     def underlying_index_name(self) -> str:
         """
         Determines the underlying index name based on the tenant configuration.
