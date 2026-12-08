@@ -446,6 +446,7 @@ done
 | `chunk_based_semantic` | Single sub-retriever | ChunkBasedSemanticSearch only |
 | `semantic_guided` | Beam search | StatementCosine + KeywordRanking + SemanticBeamGraph |
 | `semantic-path_weighted` | Contributor config | StatementCosine + RerankingBeamGraph |
+| `custom:<module>:<attr>` | Your own retriever | See [Benchmark your own retriever](#benchmark-your-own-retriever) |
 
 ### Step 3: Copy results to S3
 
@@ -495,6 +496,102 @@ sh build-tests.sh \
   --benchmark-prototype \
   --test-file benchmarks/datasets/benchmark.concurrentqa.prototype
 ```
+
+## Benchmark your own retriever
+
+Set `BENCHMARK_RETRIEVER` to `custom:<module>:<attr>` or `custom:<module>.<attr>` and the query and evaluate phases run your retriever in place of a built-in one. With a colon, the module is everything before it; with only dots, the last dot splits module from attribute. Both parts are dotted Python names: no relative imports, no spaces.
+
+`<attr>` may be:
+
+| What | How it is used |
+|---|---|
+| A `TraversalBasedBaseRetriever` subclass | Wrapped as `WeightedTraversalBasedRetriever(retriever=<attr>, weight=1.0)` |
+| An instance of any `BaseRetriever` | Used as is. A plain retriever must be wrapped in `ExternalRetrieverAdapter(...)` when the module is imported |
+| Anything else (a function, a class that is not a traversal retriever) | `TypeError` |
+
+The engine is built the same way as for the single-retriever ids (`topic_based` and so on), with the same search settings, so your retriever is compared with the built-ins under the same conditions. How to write the retriever, and what an adapter-wrapped one must return, is on the [Custom Retrievers](/graphrag-toolkit/lexical-graph/custom-retrievers/) page.
+
+`BENCHMARK_RETRIEVER` is set by whoever runs the benchmark, and the import runs that module's code. Only name modules you trust.
+
+The module must be importable where the benchmark runs, so put its folder on `PYTHONPATH`:
+
+```bash
+export PYTHONPATH=/path/to/my/folder:$PYTHONPATH
+export BENCHMARK_RETRIEVER=custom:my_retrievers:LongTopicsSearch
+```
+
+On the stack's notebook, run the same `export` lines in the terminal, then run `python test_suite.py` as in Step 2 above, with your id as `BENCHMARK_RETRIEVER` instead of the loop's value. `build-tests.sh` packages `benchmarks/` and the toolkit sources only, so copy your module onto the notebook yourself.
+
+A class, with an optional `get_config()` (a `classmethod` or `staticmethod` on a class, an ordinary method on an instance) whose JSON dict is recorded in the results:
+
+<!-- runnable: my_retrievers -->
+```python
+from typing import List
+
+from llama_index.core.schema import QueryBundle
+
+from graphrag_toolkit.lexical_graph.retrieval.model import (
+    SearchResult, SearchResultCollection, Source, Statement, Topic, Versioning
+)
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import TraversalBasedBaseRetriever
+
+
+class LongTopicsSearch(TraversalBasedBaseRetriever):
+
+    def __init__(self, graph_store, vector_store, min_length: int = 20, **kwargs):
+        super().__init__(graph_store, vector_store, **kwargs)
+        self.min_length = min_length
+
+    @classmethod
+    def get_config(cls):
+        return {'min_length': 20}
+
+    def get_start_node_ids(self, query_bundle: QueryBundle) -> List[str]:
+        return []
+
+    def do_graph_search(self, query_bundle: QueryBundle, start_node_ids: List[str]) -> SearchResultCollection:
+        rows = self.graph_store.execute_query(
+            'MATCH (t:`__Topic__`) WHERE size(t.value) >= $minLength RETURN t.value AS value LIMIT $limit',
+            {'minLength': self.min_length, 'limit': self.args.query_limit}
+        )
+        results = [
+            SearchResult(
+                source=Source(sourceId=f'topic-{i}', metadata={}, versioning=Versioning()),
+                topics=[Topic(topic=row['value'], topicId=f'topic-{i}',
+                              statements=[Statement(statement=row['value'])])]
+            )
+            for i, row in enumerate(rows)
+        ]
+        return SearchResultCollection(results=results, entity_contexts=self.entity_contexts)
+```
+
+Use it with `BENCHMARK_RETRIEVER=custom:my_retrievers:LongTopicsSearch`.
+
+An instance: any LlamaIndex retriever, wrapped in the adapter at import time:
+
+<!-- runnable: my_adapters -->
+```python
+from typing import List
+
+from llama_index.core.base.base_retriever import BaseRetriever
+from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
+
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import ExternalRetrieverAdapter
+
+
+class FixedTextRetriever(BaseRetriever):
+    """Stands in for your own retriever: returns one fixed node."""
+
+    def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
+        return [NodeWithScore(node=TextNode(text='Refunds are paid within 30 days.'), score=0.9)]
+
+
+retriever = ExternalRetrieverAdapter(FixedTextRetriever(), max_results=5)
+```
+
+Use it with `BENCHMARK_RETRIEVER=custom:my_adapters:retriever`. An instance gets no weight, so `max_results` caps how many results it adds.
+
+`metrics_summary.json` records the retriever under `retriever_config`: `module`, `attribute`, `kind` (`class` or `instance`), `weight` (`null` for an instance), the search settings the harness applies, and, when the object has a `get_config()` that returns a JSON-serializable dict, that dict under `custom`. A `get_config()` that raises or returns anything else stops the run with a `ValueError`.
 
 ## Monitoring
 

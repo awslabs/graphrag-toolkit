@@ -8,9 +8,14 @@ Maps retriever identifiers (from BENCHMARK_RETRIEVER env var) to query engine
 construction logic, enabling multi-retriever comparison benchmarks.
 """
 
+import importlib
+import json
 import logging
+import re
 import time
-from typing import Optional, Union
+from typing import Any, Optional, Tuple, Union
+
+from llama_index.core.base.base_retriever import BaseRetriever
 
 from graphrag_toolkit.lexical_graph import LexicalGraphQueryEngine
 
@@ -31,6 +36,9 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers import (
 )
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever import (
     WeightedTraversalBasedRetriever,
+)
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever import (
+    TraversalBasedBaseRetriever,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,6 +83,120 @@ _SUB_RETRIEVER_PROCESSOR_ARGS = {
     'derive_subqueries': False,
 }
 
+CUSTOM_RETRIEVER_PREFIX = 'custom:'
+
+_IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
+# custom:<module>:<attr> or custom:<module>.<attr>; <module> is dotted, <attr> is one name.
+# Backtracking makes the last dot the split point when there is no colon.
+_CUSTOM_ID_PATTERN = re.compile(
+    rf'{CUSTOM_RETRIEVER_PREFIX}(?P<module>{_IDENT}(?:\.{_IDENT})*)[:.](?P<attr>{_IDENT})'
+)
+_CUSTOM_ID_FORMS = "'custom:<module>:<attr>' or 'custom:<module>.<attr>'"
+
+
+def is_custom_retriever_id(retriever_id: str) -> bool:
+    """Return True if ``retriever_id`` asks for a user-supplied retriever (``custom:...``)."""
+    return isinstance(retriever_id, str) and retriever_id.startswith(CUSTOM_RETRIEVER_PREFIX)
+
+
+def _resolve_custom_retriever(retriever_id: str) -> Tuple[str, str, Any, str]:
+    """Import the object a ``custom:`` id names.
+
+    Returns ``(module, attribute, obj, kind)`` where kind is ``'class'`` (a
+    ``TraversalBasedBaseRetriever`` subclass) or ``'instance'`` (any ``BaseRetriever``).
+
+    The import runs the module's code, so ``BENCHMARK_RETRIEVER`` must come from
+    whoever runs the benchmark.
+
+    Raises:
+        ValueError: The id is malformed, or the module or attribute cannot be found.
+        TypeError: The attribute is neither of the accepted kinds.
+    """
+    match = _CUSTOM_ID_PATTERN.fullmatch(retriever_id)
+    if not match:
+        raise ValueError(
+            f"Invalid custom retriever identifier: '{retriever_id}'. "
+            f"Accepted forms: {_CUSTOM_ID_FORMS}, with dotted Python names (no relative imports)"
+        )
+    module_name, attr = match.group('module'), match.group('attr')
+
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as e:
+        raise ValueError(
+            f"Cannot import module '{module_name}' for retriever '{retriever_id}': {e}. "
+            "The module must be importable where the benchmark runs (on PYTHONPATH)"
+        ) from e
+    try:
+        obj = getattr(module, attr)
+    except AttributeError as e:
+        raise ValueError(
+            f"Module '{module_name}' has no attribute '{attr}' (retriever '{retriever_id}')"
+        ) from e
+
+    if isinstance(obj, type) and issubclass(obj, TraversalBasedBaseRetriever):
+        return module_name, attr, obj, 'class'
+    if isinstance(obj, BaseRetriever):
+        return module_name, attr, obj, 'instance'
+
+    hint = ''
+    if (isinstance(obj, type) and issubclass(obj, BaseRetriever)) or hasattr(obj, 'retrieve'):
+        hint = ' To use a plain retriever, wrap an instance in ExternalRetrieverAdapter(...) at import time.'
+    raise TypeError(
+        f"Retriever '{retriever_id}' resolves to {obj!r}, which is not accepted. Use a "
+        f"TraversalBasedBaseRetriever subclass, or an instance of a BaseRetriever.{hint}"
+    )
+
+
+def _custom_retriever_entry(obj: Any, kind: str):
+    """The entry for ``retrievers=[...]``: a class is weighted 1.0, an instance is used as is."""
+    if kind == 'class':
+        return WeightedTraversalBasedRetriever(retriever=obj, weight=1.0)
+    return obj
+
+
+def _traversal_engine_for(entry, graph_store, vector_store, llm=None) -> LexicalGraphQueryEngine:
+    """One traversal engine with a single retriever entry and the shared processor arguments."""
+    return LexicalGraphQueryEngine.for_traversal_based_search(
+        graph_store,
+        vector_store,
+        retrievers=[entry],
+        **({"llm": llm} if llm else {}),
+        **_SUB_RETRIEVER_PROCESSOR_ARGS,
+    )
+
+
+def _custom_retriever_config(retriever_id: str, response_llm: str) -> dict:
+    module_name, attr, obj, kind = _resolve_custom_retriever(retriever_id)
+    hyperparameters = {
+        'module': module_name,
+        'attribute': attr,
+        'kind': kind,
+        # an instance gets no composite weight
+        'weight': 1.0 if kind == 'class' else None,
+        **_SUB_RETRIEVER_PROCESSOR_ARGS,
+    }
+    get_config = getattr(obj, 'get_config', None)
+    if callable(get_config):
+        try:
+            custom = get_config()
+            json.dumps(custom)
+        except Exception as e:
+            raise ValueError(
+                f"get_config() of retriever '{retriever_id}' failed: {type(e).__name__}: {e}"
+            ) from e
+        if not isinstance(custom, dict):
+            raise ValueError(
+                f"get_config() of retriever '{retriever_id}' must return a dict, "
+                f"got {type(custom).__name__}"
+            )
+        hyperparameters['custom'] = custom
+    return {
+        'retriever_id': retriever_id,
+        'response_llm': response_llm,
+        'hyperparameters': hyperparameters,
+    }
+
 
 def create_query_engine(
     retriever_id: str,
@@ -89,7 +211,9 @@ def create_query_engine(
     Creates a configured query engine for the given retriever identifier.
 
     Args:
-        retriever_id: One of VALID_RETRIEVER_IDS identifying the retrieval strategy.
+        retriever_id: One of VALID_RETRIEVER_IDS identifying the retrieval strategy,
+            or ``custom:<module>:<attr>`` / ``custom:<module>.<attr>`` for your own
+            retriever (see "Benchmark your own retriever" in benchmarks/README.md).
         graph_store: Graph store instance (already opened/connected).
         vector_store: Vector store instance (already opened/connected).
         response_llm: Bedrock model ID for response generation.
@@ -103,8 +227,17 @@ def create_query_engine(
         A configured LexicalGraphQueryEngine instance.
 
     Raises:
-        ValueError: If retriever_id is not in VALID_RETRIEVER_IDS.
+        ValueError: If retriever_id is not in VALID_RETRIEVER_IDS and is not a valid
+            ``custom:`` id, or a ``custom:`` module or attribute cannot be found.
+        TypeError: If a ``custom:`` id names an object that is not a
+            TraversalBasedBaseRetriever subclass or a BaseRetriever instance.
     """
+    if is_custom_retriever_id(retriever_id):
+        _, _, obj, kind = _resolve_custom_retriever(retriever_id)
+        return _traversal_engine_for(
+            _custom_retriever_entry(obj, kind), graph_store, vector_store, llm=llm
+        )
+
     if retriever_id not in VALID_RETRIEVER_IDS:
         raise ValueError(
             f"Invalid retriever identifier: '{retriever_id}'. "
@@ -120,12 +253,9 @@ def create_query_engine(
 
     if retriever_id in _SUB_RETRIEVER_MAP:
         retriever_class = _SUB_RETRIEVER_MAP[retriever_id]
-        return LexicalGraphQueryEngine.for_traversal_based_search(
-            graph_store,
-            vector_store,
-            retrievers=[WeightedTraversalBasedRetriever(retriever=retriever_class, weight=1.0)],
-            **({"llm": llm} if llm else {}),
-            **_SUB_RETRIEVER_PROCESSOR_ARGS,
+        return _traversal_engine_for(
+            WeightedTraversalBasedRetriever(retriever=retriever_class, weight=1.0),
+            graph_store, vector_store, llm=llm,
         )
 
     if retriever_id == 'semantic_guided':
@@ -174,9 +304,19 @@ def get_retriever_config(
     empty. The sub-retriever values reference ``_SUB_RETRIEVER_PROCESSOR_ARGS``
     directly, so they stay in sync if that dict changes.
 
+    For a ``custom:`` id the module is imported (no engine, no stores) and the
+    result records ``module``, ``attribute``, ``kind``, ``weight``, the processor
+    arguments, and under ``custom`` the dict from the object's ``get_config()``
+    when it has one.
+
     Raises:
-        ValueError: If ``retriever_id`` is not in ``VALID_RETRIEVER_IDS``.
+        ValueError: If ``retriever_id`` is not in ``VALID_RETRIEVER_IDS`` and is not a
+            valid ``custom:`` id, or ``get_config()`` fails or returns non-JSON data.
+        TypeError: If a ``custom:`` id names an unaccepted kind of object.
     """
+    if is_custom_retriever_id(retriever_id):
+        return _custom_retriever_config(retriever_id, response_llm)
+
     if retriever_id not in VALID_RETRIEVER_IDS:
         raise ValueError(
             f"Invalid retriever identifier: '{retriever_id}'. "
