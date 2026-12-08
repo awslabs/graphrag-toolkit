@@ -100,7 +100,6 @@ def _warned(retrievers, **kwargs):
     return [str(w.message) for w in _build(retrievers, **kwargs)[1]]
 
 
-# 1
 @pytest.mark.parametrize('entry', [
     _Graph,
     WeightedTraversalBasedRetriever(retriever=_Graph, weight=2.0),
@@ -110,12 +109,10 @@ def test_class_form_never_warns(entry):
     assert _warned([entry], tenant_id='t1', versioning=True) == []
 
 
-# 2
 def test_default_tenant_raw_stores_same_filter_does_not_warn():
     assert _warned([_instance()]) == []
 
 
-# 3
 def test_other_tenant_raw_stores_warns_once_at_the_callers_line():
     _, caught = _build([_instance()], tenant_id='t1')
     assert len(caught) == 1
@@ -126,7 +123,6 @@ def test_other_tenant_raw_stores_warns_once_at_the_callers_line():
     assert caught[0].filename == __file__
 
 
-# 4
 class TestHandWrapped:
     def test_wrapped_for_the_same_tenant_does_not_warn(self):
         assert _warned([_instance(graph_tenant=_T1, vector_tenant=_T1)], tenant_id='t1') == []
@@ -148,7 +144,6 @@ class TestHandWrapped:
         assert len(_warned([_instance(graph_tenant=_T1)], tenant_id='t1')) == 1
 
 
-# 5
 def test_versioning_on_warns_about_the_filter_even_for_the_default_tenant():
     messages = _warned([_instance()], versioning=True)
     assert len(messages) == 1
@@ -156,7 +151,6 @@ def test_versioning_on_warns_about_the_filter_even_for_the_default_tenant():
     assert 'tenant-scoped' not in messages[0]
 
 
-# 6
 class TestFilter:
     def test_different_filter_warns(self):
         assert len(_warned([_instance()], filter_config=FilterConfig(source_filters=_FILTER))) == 1
@@ -172,7 +166,6 @@ class TestFilter:
         assert _warned([_instance(filter_config=fc)], filter_config=fc) == []
 
 
-# 7
 class TestNonTraversalInstances:
     @pytest.mark.parametrize('make', [lambda: _Plain(), lambda: ExternalRetrieverAdapter(_Plain())])
     def test_plain_instance_does_not_warn_even_with_tenant_and_versioning(self, make):
@@ -184,12 +177,15 @@ class TestNonTraversalInstances:
         assert 'weight 2.0 is ignored' in messages[0]
         assert messages[0].endswith('Weight and retriever_kwargs apply only to retriever classes.')
 
+    def test_weight_below_one_warns(self):
+        messages = _warned([WeightedTraversalBasedRetriever(retriever=_Plain(), weight=0.5)])
+        assert len(messages) == 1 and 'weight 0.5 is ignored' in messages[0]
+
     def test_kwargs_warn(self):
         messages = _warned([WeightedTraversalBasedRetriever(retriever=_Plain(), retriever_kwargs={'a': 1})])
         assert len(messages) == 1 and 'retriever_kwargs are ignored' in messages[0]
 
 
-# 8
 def test_one_warning_per_instance_with_reasons_in_order():
     wr = WeightedTraversalBasedRetriever(retriever=_instance(), weight=3.0, retriever_kwargs={'a': 1})
     messages = _warned([wr], tenant_id='t1', versioning=True)
@@ -206,7 +202,6 @@ def test_two_bad_instances_give_two_warnings_each_with_its_own_class():
     assert messages[0].startswith('Retriever instance _Plain') and messages[1].startswith('Retriever instance _Graph')
 
 
-# 9
 def test_warns_once_per_build_not_per_query():
     engine, caught = _build([_instance()], tenant_id='t1')
     assert len(caught) == 1
@@ -217,13 +212,11 @@ def test_warns_once_per_build_not_per_query():
     assert [w for w in later if str(w.message).startswith(_PREFIX)] == []
 
 
-# 10
 def test_no_retrievers_or_bare_classes_do_not_warn():
     assert _warned(None) == []
     assert _warned([_Graph, _Graph], tenant_id='t1') == []
 
 
-# 11
 def test_plain_constructor_does_not_warn():
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
@@ -231,16 +224,17 @@ def test_plain_constructor_does_not_warn():
     assert [w for w in caught if str(w.message).startswith(_PREFIX)] == []
 
 
-# 12
 def test_message_holds_no_filter_value_or_store_attribute():
     secret = MetadataFilters(filters=[MetadataFilter(key='k', value='SECRET-MARKER', operator=FilterOperator.EQ)])
     instance = _instance()
     instance.secret_attr = 'SECRET-MARKER'
     messages = _warned([instance], tenant_id='t1', filter_config=FilterConfig(source_filters=secret))
     assert len(messages) == 1 and 'SECRET-MARKER' not in messages[0]
+    # the instance's own filter differs from the engine's here: its value must not show either
+    messages = _warned([_instance(filter_config=FilterConfig(source_filters=secret))], tenant_id='t1')
+    assert len(messages) == 1 and 'SECRET-MARKER' not in messages[0]
 
 
-# 13
 def test_warning_does_not_change_results():
     def run(action):
         with warnings.catch_warnings(record=True):

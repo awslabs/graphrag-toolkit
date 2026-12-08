@@ -13,7 +13,9 @@ from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
+from llama_index.core import VectorStoreIndex
 from llama_index.core.base.base_retriever import BaseRetriever
+from llama_index.core.embeddings import MockEmbedding
 from llama_index.core.schema import NodeRelationship, NodeWithScore, QueryBundle, RelatedNodeInfo, TextNode
 from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
 
@@ -131,7 +133,6 @@ def _parse(node):
     return validate_search_result_node(node.node, 'Adapter', 0, require_source_object=True)
 
 
-# 5b-1
 def test_node_equals_built_in_shaped_result_and_both_survive_the_composite():
     node = _text_node('some text', score=0.25, node_id='n1', ref_doc_id='doc1', metadata={'k': 'v'})
     out = _adapt([node])[0]
@@ -150,7 +151,6 @@ def test_node_equals_built_in_shaped_result_and_both_survive_the_composite():
     assert sorted(r.source.sourceId for r in result.results) == ['doc1', 'graph-doc']
 
 
-# 5b-2
 @pytest.mark.parametrize('text', ['ascii text', 'héllo 世界 🙂', 'x' * 100_000, 'line one\nline two\r\nline three'])
 def test_output_validates_with_source_object_required(text):
     parsed = _parse(_adapt([_text_node(text)])[0])
@@ -158,7 +158,6 @@ def test_output_validates_with_source_object_required(text):
     assert parsed.topics[0].statements[0].statement == text
 
 
-# 5b-3
 def test_plain_text_retriever_inside_composite():
     result = _search([ExternalRetrieverAdapter(_Fake([_text_node('plain words', ref_doc_id='d1')]))])
     assert len(result.results) == 1
@@ -167,7 +166,6 @@ def test_plain_text_retriever_inside_composite():
     assert result.results[0].topics[0].statements[0].statement == 'plain words'
 
 
-# 5b-4
 class TestSourceId:
     def test_falls_back_to_node_id(self):
         assert _parse(_adapt([_text_node('t', node_id='only-node-id')])[0]).source.sourceId == 'only-node-id'
@@ -182,6 +180,7 @@ class TestSourceId:
             _adapt([_text_node('a'), _text_node('b')], source_id_fn=lambda n: 'ok' if n.node.text == 'a' else bad)
         assert 'ExternalRetrieverAdapter(_Fake)' in str(exc.value)
         assert 'index 1' in str(exc.value)
+        assert f'got {type(bad).__name__}' in str(exc.value)
         assert 'non-empty str' in str(exc.value)
 
     def test_raising_fn_keeps_cause_and_hides_message(self):
@@ -214,7 +213,6 @@ def test_wrapped_retriever_is_called_through_public_retrieve():
     assert _parse(out[0]).topics[0].statements[0].statement == 'via retrieve'
 
 
-# 5b-5
 class TestScore:
     def test_none_score_becomes_zero_float(self):
         parsed = _parse(_adapt([_text_node('t', score=None)])[0])
@@ -259,15 +257,35 @@ class TestScore:
         assert _parse(out).score == 0.5
 
 
-# 5b-6
+def _vector_retriever(texts):
+    embed_model = MockEmbedding(embed_dim=8)
+    index = VectorStoreIndex([TextNode(text=t) for t in texts], embed_model=embed_model)
+    return index.as_retriever(similarity_top_k=3, embed_model=embed_model)
+
+
+def test_real_vector_index_retriever_inside_composite():
+    texts = ['alpha one', 'beta two', 'gamma three']
+    result = _search([ExternalRetrieverAdapter(_vector_retriever(texts))])
+    assert sorted(r.topics[0].statements[0].statement for r in result.results) == sorted(texts)
+    assert all(isinstance(r.source, Source) for r in result.results)
+    assert all(r.topics[0].statements[0].retrievers == ['VectorIndexRetriever'] for r in result.results)
+
+
+def test_real_vector_index_retriever_nodes_use_node_id_as_source_id():
+    retriever = _vector_retriever(['x'])
+    raw = retriever.retrieve(QueryBundle('q'))
+    assert raw[0].node.ref_doc_id is None
+    out = ExternalRetrieverAdapter(retriever).retrieve(QueryBundle('q'))
+    assert _parse(out[0]).source.sourceId == raw[0].node.node_id
+
+
 def test_empty_list():
     assert _adapt([]) == []
     assert _search([ExternalRetrieverAdapter(_Fake([]))]).results == []
 
 
-# 5b-7
 def test_blank_text_is_skipped_with_a_warning_and_no_text_in_the_log(caplog):
-    nodes = [_text_node(''), _text_node('  \n', node_id='b'), _text_node('keep me', node_id='c')]
+    nodes = [_text_node(''), _text_node('  \n', node_id='blank-id-b'), _text_node('keep me', node_id='c')]
     with caplog.at_level(logging.WARNING, logger=_ADAPTER_LOGGER):
         out = _adapt(nodes)
     assert [_parse(n).topics[0].statements[0].statement for n in out] == ['keep me']
@@ -275,9 +293,9 @@ def test_blank_text_is_skipped_with_a_warning_and_no_text_in_the_log(caplog):
     assert len(warnings_) == 2
     assert 'index 0' in warnings_[0] and 'index 1' in warnings_[1]
     assert 'ExternalRetrieverAdapter(_Fake)' in warnings_[0]
+    assert 'blank-id-b' not in caplog.text and 'keep me' not in caplog.text
 
 
-# 5b-8
 class TestMetadata:
     def test_non_json_values_are_converted(self):
         meta = {'when': datetime(2024, 1, 2, 3, 4, 5), 'tags': {'a'}, 'price': Decimal('1.5'),
@@ -306,7 +324,6 @@ class TestMetadata:
         assert node.node.metadata is not _parse(_adapt([node])[0]).source.metadata
 
 
-# 5b-9
 def test_title_is_80_chars_with_whitespace_collapsed_and_topic_id_is_stable():
     text = 'word  ' * 40 + '\n' + 'tail'
     # different texts: some llama-index-core versions drop nodes with the same text
@@ -321,16 +338,24 @@ def test_title_is_80_chars_with_whitespace_collapsed_and_topic_id_is_stable():
     assert first[0].topicId != first[1].topicId
 
 
-# 5b-10
+def test_topic_id_differs_for_two_nodes_of_the_same_document():
+    nodes = [_text_node('first', node_id='a', ref_doc_id='doc'), _text_node('second', node_id='b', ref_doc_id='doc')]
+    first, second = (_parse(n).topics[0].topicId for n in _adapt(nodes))
+    assert first != second
+
+
 def test_statement_retrievers_is_the_wrapped_class_name():
     assert _parse(_adapt([_text_node('t')])[0]).topics[0].statements[0].retrievers == ['_Fake']
 
 
-# 5b-11
 class TestConstructor:
     def test_max_results_keeps_the_first_nodes(self):
         out = _adapt([_text_node(f't{i}', node_id=f'n{i}') for i in range(5)], max_results=2)
         assert [_parse(n).topics[0].statements[0].statement for n in out] == ['t0', 't1']
+
+    def test_max_results_with_many_nodes_keeps_the_front(self):
+        out = _adapt([_text_node(f's{i}', node_id=f'n{i}') for i in range(1000)], max_results=7)
+        assert [_parse(n).topics[0].statements[0].statement for n in out] == [f's{i}' for i in range(7)]
 
     @pytest.mark.parametrize('bad', [0, -1, 'a', True, 1.5])
     def test_bad_max_results(self, bad):
@@ -343,7 +368,6 @@ class TestConstructor:
             ExternalRetrieverAdapter(bad)
 
 
-# 5b-12
 def test_next_to_a_class_retriever_with_weights():
     nodes = [_text_node('ext', ref_doc_id='ext-doc')]
     adapter = ExternalRetrieverAdapter(_Fake(nodes))
@@ -355,7 +379,6 @@ def test_next_to_a_class_retriever_with_weights():
     assert sorted(r.source.sourceId for r in result.results) == ['ext-doc', 'graph-doc']
 
 
-# 5b-13
 class TestVersioning:
     def test_current_version_filter_keeps_adapter_output(self):
         fc = FilterConfig(source_filters=MetadataFilters(filters=[
@@ -373,7 +396,6 @@ class TestVersioning:
         assert [r.source for r in results] == ['v']
 
 
-# 5b-14
 class TestEngineFormats:
     @pytest.fixture
     def engine_factory(self):
@@ -399,13 +421,36 @@ class TestEngineFormats:
         nodes = engine.retrieve(QueryBundle('q'))
         assert 'adapter statement words' in engine._format_context(nodes, fmt)
 
+    @pytest.mark.parametrize('fmt', ['json', 'text', 'bedrock_xml'])
+    def test_unicode_statement_in_every_format(self, fmt):
+        prompt_provider = MagicMock()
+        prompt_provider.get_system_prompt.return_value = 'system'
+        prompt_provider.get_user_prompt.return_value = 'user'
+        nodes = [_text_node('héllo 世界 statement', node_id='a', ref_doc_id='doc'), _text_node('second', node_id='b', ref_doc_id='doc2')]
+        engine = LexicalGraphQueryEngine.for_traversal_based_search(
+            DummyGraphStore(), VectorStore(), retrievers=[ExternalRetrieverAdapter(_Fake(nodes))],
+            context_format=fmt, prompt_provider=prompt_provider)
+        context = engine._format_context(engine.retrieve(QueryBundle('q')), fmt)
+        assert 'héllo 世界 statement' in context or 'h\\u00e9llo' in context
+        assert 'second' in context
+
     def test_bedrock_xml(self, engine_factory):
         engine = engine_factory(context_format='bedrock_xml')
         nodes = engine.retrieve(QueryBundle('q'))
         assert 'adapter statement words' in engine._format_context(nodes, 'bedrock_xml')
 
 
-# 5b-15
+def test_parallel_queries_on_one_shared_composite_give_equal_results():
+    nodes = [_text_node(f'text {i}', node_id=f'n{i}', ref_doc_id=f'd{i % 3}') for i in range(20)]
+    composite = _composite([ExternalRetrieverAdapter(_Fake(nodes))], max_search_results=50)
+
+    def run(i):
+        return sorted(n.node.text for n in composite.retrieve(QueryBundle(f'q{i}')))
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        outputs = list(pool.map(run, range(10)))
+    assert outputs[0] and all(o == outputs[0] for o in outputs)
+
+
 def test_threads_give_equal_results():
     adapter = ExternalRetrieverAdapter(_Fake([_text_node('t', node_id='n', ref_doc_id='d', metadata={'a': 1})]))
     with ThreadPoolExecutor(max_workers=10) as pool:
@@ -413,7 +458,6 @@ def test_threads_give_equal_results():
     assert len(set(outputs)) == 1
 
 
-# 5b-16
 def test_export_is_clean_and_not_a_traversal_retriever():
     with warnings.catch_warnings():
         warnings.simplefilter('error', DeprecationWarning)
@@ -423,7 +467,6 @@ def test_export_is_clean_and_not_a_traversal_retriever():
     assert isinstance(adapter, BaseRetriever) and not isinstance(adapter, TraversalBasedBaseRetriever)
 
 
-# 5b-17
 def test_plain_text_error_points_to_the_adapter_and_not_planned():
     composite = _composite([_Fake([_text_node('plain')])])
     with pytest.raises(MalformedSearchResultNodeError) as exc:
