@@ -17,7 +17,7 @@ _EXPECTED = (
     '{"source": {"sourceId": "...", "metadata": {}, "versioning": {}}, '
     '"topics": [{"topic": "...", "topicId": "...", "statements": [{"statement": "..."}]}]}.'
 )
-# shortcut: the adapter does not exist yet, PR 5 must reword this line when it adds it
+# The adapter does not exist yet: reword this line when it is added
 _FIX_HINT = 'A retriever that returns plain text needs the ExternalRetrieverAdapter wrapper (planned; not available yet).'
 
 
