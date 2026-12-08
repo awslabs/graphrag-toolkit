@@ -17,6 +17,7 @@ title: Traversal-Based Search Configuration
     - [token_truncation_mode](#token_truncation_mode)
   - [Retriever selection](#retriever-selection)
     - [retrievers](#retrievers)
+    - [Retriever weight](#retriever-weight)
     - [When to use different retrievers](#when-to-use-different-retrievers)
   - [Reranking strategy](#reranking-strategy)
     - [reranker](#reranker)
@@ -60,7 +61,7 @@ When configuring search functionality, you can use the following parameters to c
 
 #####  `max_search_results`
 
-Defines the maximum number of search results to return. Each search result contains one or more statements that belong to the same topic (and source). If you set this to `None`, all matching search results will be returned. The default value is `10`.
+Defines the maximum number of search results to return. Each search result contains one or more statements that belong to the same topic (and source). If you set this to `None`, all matching search results will be returned. The default value is `5`.
 
 #####  `max_statements_per_topic`
 
@@ -153,6 +154,26 @@ query_engine = LexicalGraphQueryEngine.for_traversal_based_search(
     retrievers=[ChunkBasedSearch, EntityBasedSearch]
 )
 ```
+
+##### Retriever weight
+
+To give a retriever less (or more) room than the others, wrap its class in `WeightedTraversalBasedRetriever` and set a `weight`. The weight scales that retriever's `max_search_results`: it gets `ceil(max_search_results * weight)` search results. The default weight is `1.0`, which leaves `max_search_results` as it is. A weight applies to a retriever class only. A retriever instance gets no weight.
+
+```python
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch, EntityNetworkSearch, WeightedTraversalBasedRetriever
+
+query_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    max_search_results=10,
+    retrievers=[
+        WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, weight=0.5),  # up to 5 results
+        EntityNetworkSearch                                                       # weight 1.0: up to 10 results
+    ]
+)
+```
+
+See [Custom Retrievers](/graphrag-toolkit/lexical-graph/custom-retrievers/) for `retriever_kwargs` and for adding your own retrievers.
 
 #### When to use different retrievers
 

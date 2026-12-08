@@ -169,24 +169,21 @@ The weight scales `max_search_results` for that retriever. With `weight=0.5` and
 
 `retriever_kwargs` are extra constructor arguments for your class. They win over the values the composite sets, for example `max_search_results`. If you set `max_search_results` there, the weight no longer has any effect on that retriever.
 
-Five names are reserved: `graph_store`, `vector_store`, `filter_config`, `entity_contexts` and `processor_args`. The toolkit always supplies them. If you set one, the first query raises a `ValueError`:
+Six names are reserved: `graph_store`, `vector_store`, `filter_config`, `entity_contexts`, `processor_args` and `formatting_processors`. The toolkit always supplies them. If you set one for a class, `WeightedTraversalBasedRetriever(...)` raises a `ValueError` as soon as you build it. You do not have to wait for a query:
 
 {/* runnable */}
 ```python
 try:
-    bad_engine = LexicalGraphQueryEngine.for_traversal_based_search(
-        graph_store,
-        vector_store,
-        retrievers=[WeightedTraversalBasedRetriever(LongTopicsSearch, retriever_kwargs={'graph_store': graph_store})]
-    )
-    bad_engine.retrieve('What is the refund window?')
+    WeightedTraversalBasedRetriever(LongTopicsSearch, retriever_kwargs={'graph_store': graph_store})
 except ValueError as e:
     print(e)
 ```
 
 ```text
-retriever_kwargs for LongTopicsSearch must not set ['graph_store']: the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, entity_contexts, processor_args)
+retriever_kwargs for LongTopicsSearch must not set ['graph_store']: the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, entity_contexts, processor_args, formatting_processors)
 ```
+
+`retriever_kwargs` must be a dict. Anything else raises a `TypeError`.
 
 ### Plug in any LlamaIndex retriever
 
@@ -276,7 +273,7 @@ You can pass a retriever object instead of a class. The engine uses it as is:
 
   - It is not wrapped for the tenant. It keeps the stores you gave it.
   - It does not get the engine's `filter_config`.
-  - `weight` and `retriever_kwargs` are ignored.
+  - `weight` and `retriever_kwargs` are ignored. Non-empty `retriever_kwargs` are also logged as a warning that lists the keys.
 
 The engine warns you with a `UserWarning` when a setting will not be applied. The warning does not stop anything and does not change behavior. You get one warning for each instance each time you call `for_traversal_based_search`. Python may show the same text only once.
 
