@@ -52,6 +52,9 @@ class WeightedTraversalBasedRetriever:
 
     Raises:
         TypeError: If `retriever_kwargs` is not a dict.
+        ValueError: If `weight` is not a finite number of 0 or more (0 returns no results).
+        TypeError: If `retriever` is a class that is not a `TraversalBasedBaseRetriever` subclass
+            (pass an instance wrapped in `ExternalRetrieverAdapter` instead).
         ValueError: If `retriever` is a class and `retriever_kwargs` sets a reserved key.
     """
     retriever:TraversalBasedRetrieverType
@@ -59,6 +62,12 @@ class WeightedTraversalBasedRetriever:
     retriever_kwargs:Dict[str, Any]=field(default_factory=dict)
 
     def __post_init__(self):
+        if (isinstance(self.weight, bool) or not isinstance(self.weight, (int, float))
+                or not math.isfinite(self.weight) or self.weight < 0):
+            raise ValueError(
+                f"weight for {_retriever_name(self.retriever)} must be a finite number of 0 or more, "
+                f"got {type(self.weight).__name__} {self.weight!r}"
+            )
         if not isinstance(self.retriever_kwargs, dict):
             raise TypeError(
                 f"retriever_kwargs for {_retriever_name(self.retriever)} must be a dict, "
@@ -74,6 +83,13 @@ class WeightedTraversalBasedRetriever:
                     f"{_retriever_name(self.retriever)} instance: they apply only when a class is given"
                 )
             return
+
+        if isinstance(self.retriever, type) and not issubclass(self.retriever, TraversalBasedBaseRetriever):
+            name = _retriever_name(self.retriever)
+            raise TypeError(
+                f"{name} cannot be built by the composite: a class must be a TraversalBasedBaseRetriever "
+                f"subclass. Pass an instance wrapped in ExternalRetrieverAdapter({name}(...)) instead"
+            )
 
         clash = RESERVED_RETRIEVER_KWARGS & self.retriever_kwargs.keys()
         if clash:
@@ -225,7 +241,8 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
 
             #sub_args['intermediate_limit'] = weighted_arg(self.args.intermediate_limit, wr.weight, 2)
             #sub_args['limit_per_query'] = weighted_arg(self.args.query_limit, wr.weight, 1)
-            sub_args['max_search_results'] = math.ceil(self.args.max_search_results * wr.weight)
+            if self.args.max_search_results is not None:  # None means no cap, so the weight has nothing to scale
+                sub_args['max_search_results'] = math.ceil(self.args.max_search_results * wr.weight)
             sub_args['reranker'] = 'tfidf'
             sub_args['enrich_query'] = False
 
