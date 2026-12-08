@@ -260,6 +260,8 @@ defaults; turn them on in `.env` to measure them, one stack per arm:
 
 - `BYOKG_TEXT_RETRIEVAL=true` — adds text-based triplet retrieval (`TextTripletRetriever`,
   top `BYOKG_TEXT_TOPK`, default 10) alongside agentic retrieval.
+- `BYOKG_TEXT_LEXICAL=true` — with text retrieval on, also ranks triplets by BM25 and fuses
+  the two rankings (`TextTripletRetriever(lexical=True)`), for exact names and years.
 - `BYOKG_EMBEDDING_LINKING=true` — links entities by embedding as well as fuzzy matching
   (`HybridEntityMatcher`).
 - `BYOKG_KEEP_VERBATIM_NAMES=true` — when the fuzzy length filter leaves a mention with no

@@ -162,12 +162,15 @@ class RetrievalConfig:
     embedding_linking: bool = False    # HybridEntityMatcher: fuzzy + embedding linking
     keep_verbatim_names: bool = False  # FuzzyStringIndex links names written in an unlinked mention
     split_entity_lines: bool = False   # KGLinker also links each part of a multi-entity line
+    text_lexical: bool = False         # text retrieval fuses BM25 with its embedding ranking
     text_topk: int = 10
     embed_model: Optional[str] = None  # None: ByoKGConfig.embed_model
 
     def __post_init__(self):
         if not isinstance(self.text_topk, int) or self.text_topk < 1:
             raise ValueError(f'text_topk must be a positive integer, got {self.text_topk!r}')
+        if self.text_lexical and not self.text_retrieval:
+            raise ValueError('text_lexical changes text retrieval, so it needs text_retrieval on')
 
     @property
     def needs_embeddings(self) -> bool:
@@ -304,7 +307,7 @@ def build_retrieval_parts(graph: Dict[str, Any], retrieval: RetrievalConfig, reg
         entity_matcher = fuzzy.as_entity_matcher() if fuzzy else None
     return RetrievalParts(
         text_triplet_retriever=(TextTripletRetriever(triplets, embeddings, embedding,
-                                                     topk=retrieval.text_topk)
+                                                     topk=retrieval.text_topk, lexical=retrieval.text_lexical)
                                 if retrieval.text_retrieval else None),
         entity_matcher=entity_matcher,
         embedding_dim=embeddings.dim,
@@ -1031,6 +1034,7 @@ def retrieval_from_env() -> RetrievalConfig:
         embedding_linking=env_bool('BYOKG_EMBEDDING_LINKING', False),
         keep_verbatim_names=env_bool('BYOKG_KEEP_VERBATIM_NAMES', False),
         split_entity_lines=env_bool('BYOKG_SPLIT_ENTITY_LINES', False),
+        text_lexical=env_bool('BYOKG_TEXT_LEXICAL', False),
         text_topk=env_int('BYOKG_TEXT_TOPK', 10),
         embed_model=env_string('BYOKG_EMBED_MODEL', None),
     )
@@ -1228,6 +1232,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument('--text-retrieval', action='store_true',
                    help='merge text-based triplet retrieval with agentic retrieval')
     p.add_argument('--text-topk', type=int, default=10, help='triplets from text retrieval')
+    p.add_argument('--text-lexical', action='store_true',
+                   help='fuse BM25 with the embedding ranking in text retrieval (needs --text-retrieval)')
     p.add_argument('--embedding-linking', action='store_true',
                    help='link entities by embedding as well as fuzzy matching')
     p.add_argument('--keep-verbatim-names', action='store_true',
@@ -1256,6 +1262,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 embedding_linking=args.embedding_linking,
                                 keep_verbatim_names=args.keep_verbatim_names,
                                 split_entity_lines=args.split_entity_lines,
+                                text_lexical=args.text_lexical,
                                 text_topk=args.text_topk, embed_model=args.embed_model)
     if args.s3_data:
         fetch_dataset(args.s3_data, args.dataset, args.data_dir)

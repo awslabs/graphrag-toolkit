@@ -444,7 +444,7 @@ for setting in EXTRACTION_NUM_WORKERS EXTRACTION_BATCH_SIZE EXTRACTION_NUM_THREA
 	BYOKG_WEBQSP_LIMIT BYOKG_CWQ_LIMIT BYOKG_CRONQUESTIONS_LIMIT BYOKG_MEDQA_LIMIT \
 	BYOKG_TEXT_RETRIEVAL BYOKG_TEXT_TOPK BYOKG_EMBED_MODEL \
 	BYOKG_EMBEDDING_LINKING BYOKG_KEEP_VERBATIM_NAMES BYOKG_SPLIT_ENTITY_LINES \
-	BYOKG_TRAVERSAL_STEPS \
+	BYOKG_TEXT_LEXICAL BYOKG_TRAVERSAL_STEPS \
 	BYOKG_GRAPH_QUERY_AGENT BYOKG_NEPTUNE_GRAPH BYOKG_AGENT_MAX_CALLS \
 	BYOKG_ANSWER_SELECTION BYOKG_CONTEXT_MAX_LINES; do
 	if [[ "${!setting:-}" ]]; then
@@ -554,7 +554,7 @@ if [[ "${BYOKG_NEPTUNE_GRAPH:-}" && ! "${BYOKG_NEPTUNE_GRAPH}" =~ ^neptune-graph
 fi
 
 # The notebook accepts only true or false, in any case (benchmark_env.env_bool).
-for setting in BYOKG_TEXT_RETRIEVAL BYOKG_GRAPH_QUERY_AGENT; do
+for setting in BYOKG_TEXT_RETRIEVAL BYOKG_TEXT_LEXICAL BYOKG_GRAPH_QUERY_AGENT; do
   value="$(printf '%s' "${!setting:-}" | tr '[:upper:]' '[:lower:]')"
   if [[ "$value" && "$value" != true && "$value" != false ]]; then
     echo "ERROR: $setting must be true or false, got '${!setting}'."
