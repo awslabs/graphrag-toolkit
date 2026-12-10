@@ -133,14 +133,12 @@ class TestCustomExtractionPipelineBatchRouting:
         assert pipeline._batch_config.bucket_name == 'test-bucket'
 
     @pytest.mark.skip(
-        reason='Pending a decision on spec CUSTOM_EXTRACTION_SPEC.md item 4, '
-               'open question 1: reject vs. support mixing a Batch*Stage with a '
+        reason='Undecided: reject or support mixing a Batch*Stage with a '
                'synchronous CustomExtractionStage/FallbackExtractionStage in one '
-               'from_stages([...]) list. Left red-but-skipped rather than decided '
-               'unilaterally; un-skip once the behavior is chosen.'
+               'from_stages([...]) list. Un-skip once the behavior is chosen.'
     )
     def test_mixing_a_batch_stage_and_a_sync_custom_stage_is_rejected_at_build_time(self):
-        """Decision (spec item 4, open question 1): mixing a Batch*Stage and
+        """Proposed decision: mixing a Batch*Stage and
         a synchronous CustomExtractionStage/FallbackExtractionStage in one
         from_stages([...]) list is not a supported combination today -
         PipelineBuilder has no concept of batch-compatible vs. sync-only

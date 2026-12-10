@@ -108,7 +108,7 @@ class TestCustomExtractionStageFailureIsolation:
         assert 'boom: bad input' in result.metadata[EXTRACTION_ERROR_KEY]
 
     def test_one_failing_document_does_not_affect_siblings_in_the_same_batch(self):
-        """Per-document isolation (R13): one bad document in a batch of many
+        """Per-document isolation: one bad document in a batch of many
         must not block or corrupt extraction for the rest."""
 
         def flaky(n):

@@ -26,7 +26,7 @@ class FallbackExtractionTransform(TransformComponent):
     Only the nodes left failed after one stage are passed to the next. A
     node failing every stage is tagged quarantined rather than raised or
     dropped, so succeeded nodes are never held up by, or corrupted by, nodes
-    that end up quarantined (R13 - "no partial graph", scoped per document).
+    that end up quarantined.
 
     Per-node isolation is enforced here, not assumed from the wrapped
     transform: most toolkit stages (LLMTopicExtractionStage,

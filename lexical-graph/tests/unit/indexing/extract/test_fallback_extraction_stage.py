@@ -147,7 +147,7 @@ class TestFallbackExtractionStageRecovery:
 
 
 class TestFallbackExtractionStagePerDocumentIsolationInABatch:
-    """R13/R17: within one batch call, each document's outcome is independent."""
+    """Within one batch call, each document's outcome is independent."""
 
     def test_mixed_outcomes_resolve_independently_in_a_single_batch_call(self):
         primary = CustomExtractionStage(
