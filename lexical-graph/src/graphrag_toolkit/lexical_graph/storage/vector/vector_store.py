@@ -2,15 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from typing import Dict, Optional, List
+import threading
+from typing import Dict, Optional, List, Tuple
 
 from graphrag_toolkit.lexical_graph.storage.constants import ALL_EMBEDDING_INDEXES
 from graphrag_toolkit.lexical_graph.storage.vector.vector_index import VectorIndex
 from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import DummyVectorIndex
 
-from llama_index.core.bridge.pydantic import BaseModel, Field
+from llama_index.core.bridge.pydantic import BaseModel, Field, PrivateAttr
 
 logger = logging.getLogger(__name__)
+
+# One lock for all derived-index caches; copies are cheap and built rarely, so contention is negligible.
+# A module-level lock (not a store field) keeps stores picklable.
+_derived_index_lock = threading.Lock()
 
 class VectorStore(BaseModel):
     """
@@ -28,6 +33,7 @@ class VectorStore(BaseModel):
             an empty dictionary.
     """
     indexes:Optional[Dict[str, VectorIndex]] = Field(description='Vector indexes', default_factory=dict)
+    _derived_indexes:Dict[Tuple, Tuple[VectorIndex, VectorIndex]] = PrivateAttr(default_factory=dict)
 
     def __enter__(self):
         logger.debug(f'Entering {type(self).__name__}')
@@ -77,3 +83,32 @@ class VectorStore(BaseModel):
         """
         return list(self.indexes.values())
 
+    def _derived_index(self, source:VectorIndex, **update) -> VectorIndex:
+        """
+        Returns a copy of `source` with `update` applied, so a wrapper never changes
+        an index object that other wrappers share.
+
+        The copy is cached on the innermost store of any wrapper chain, keyed by the
+        source's underlying index name and the update values. Every wrapper over the
+        same store (for example the engines that each wrap one shared store for a
+        tenant and make it read-only) therefore gets the same copy and shares its lazily
+        created client. A new copy is made only when the inner store hands out a different
+        index object.
+
+        Limit: a copy made before the original index builds its own client does not share
+        that later client, so read-only copies first and the original afterwards means two
+        clients. The original object is never changed through a copy.
+
+        shortcut: the copy's lazily built client is not locked (as on the original index);
+        threads that first use the same copy at the same moment can each build one.
+        """
+        owner = self
+        while isinstance(getattr(owner, 'inner', None), VectorStore):
+            owner = owner.inner
+        key = (source.underlying_index_name(), tuple(sorted((k, repr(v)) for k, v in update.items())))
+        with _derived_index_lock:
+            cached = owner._derived_indexes.get(key)
+            if cached is None or cached[0] is not source:
+                cached = (source, source.copy_with(**update))
+                owner._derived_indexes[key] = cached
+        return cached[1]

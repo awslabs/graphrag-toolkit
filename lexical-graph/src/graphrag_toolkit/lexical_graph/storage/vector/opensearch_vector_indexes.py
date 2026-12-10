@@ -629,6 +629,8 @@ class OpenSearchIndex(VectorIndex):
         Returns:
             dict: The serialized state of the object.
         """
+        # shortcut: a read-only copy of this index shares this client and is not told it was closed, and a
+        # Dummy client cached after a missing index stays until the store is rebuilt; revisit if either bites.
         if self._client and self._client._os_client:
             self._client._os_client.close()
         self._client = None

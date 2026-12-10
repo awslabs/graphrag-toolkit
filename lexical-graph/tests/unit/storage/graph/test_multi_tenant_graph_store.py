@@ -27,11 +27,25 @@ def _wrap(tenant_value=None, labels=None):
 
 
 class TestWrap:
-    def test_returns_existing_multi_tenant_store_unchanged(self):
+    def test_returns_existing_store_for_same_tenant(self):
         inner = MagicMock(spec=DummyGraphStore)
         existing = MultiTenantGraphStore(inner=inner, tenant_id=TenantId(value='t1'))
-        result = MultiTenantGraphStore.wrap(existing, TenantId(value='t2'))
+        result = MultiTenantGraphStore.wrap(existing, TenantId(value='t1'))
         assert result is existing
+
+    def test_rejects_existing_store_for_other_tenant(self):
+        inner = MagicMock(spec=DummyGraphStore)
+        existing = MultiTenantGraphStore(inner=inner, tenant_id=TenantId(value='t1'))
+        with pytest.raises(ValueError, match=r"'t1'.*'t2'"):
+            MultiTenantGraphStore.wrap(existing, TenantId(value='t2'))
+
+    def test_default_tenant_is_wrapped_and_keeps_labels(self):
+        inner = MagicMock(spec=DummyGraphStore)
+        wrapped = MultiTenantGraphStore.wrap(inner, TenantId())
+        assert isinstance(wrapped, MultiTenantGraphStore)
+        assert wrapped.inner is inner
+        assert wrapped._rewrite_query('MATCH (n:`Source`) RETURN n') == 'MATCH (n:`Source`) RETURN n'
+        assert MultiTenantGraphStore.wrap(wrapped, TenantId()) is wrapped
 
     def test_wraps_plain_graph_store(self):
         inner = MagicMock(spec=DummyGraphStore)

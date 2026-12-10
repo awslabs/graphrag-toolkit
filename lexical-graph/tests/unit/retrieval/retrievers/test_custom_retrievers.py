@@ -34,7 +34,8 @@ from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import Dummy
 _BASE_MODULE = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever'
 _COMPOSITE_MODULE = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_based_retriever'
 _RESERVED_KEYS = [
-    'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args', 'formatting_processors'
+    'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args', 'formatting_processors',
+    'max_search_results'
 ]
 _MAX_RESULTS = 10
 
@@ -162,9 +163,10 @@ class TestRetrieverKwargs:
 
     @pytest.mark.parametrize('key', _RESERVED_KEYS)
     def test_reserved_key_raises_at_construction(self, key):
-        # No composite and no query: the clash is caught when the weighted entry is built
+        # Build the composite and query it: the clash must stop before any retriever is created
         with pytest.raises(ValueError, match=key) as excinfo:
-            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={key: object()})
+            composite, *_ = _composite([WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={key: object()})])
+            composite._get_search_results_for_query(QueryBundle('q'))
         assert '_Custom' in str(excinfo.value)
         assert _Custom.instances == []
 
@@ -236,7 +238,17 @@ class TestRetrieverKwargs:
         entries = [WeightedTraversalBasedRetriever(retriever=_Custom)]
         with pytest.raises(ValueError, match='_BuiltInLike'):
             entries.append(WeightedTraversalBasedRetriever(retriever=_BuiltInLike, retriever_kwargs={'graph_store': 1}))
-        assert _Custom.instances == [] and _BuiltInLike.instances == []
+        assert len(entries) == 1 and _Custom.instances == []
+        # Only the good entry is built once the composite runs; the bad one never is
+        composite, *_ = _composite(entries)
+        composite._get_search_results_for_query(QueryBundle('q'))
+        assert len(_Custom.instances) == 1 and _BuiltInLike.instances == []
+
+    def test_max_search_results_kwarg_cannot_replace_the_weighted_limit(self):
+        with pytest.raises(ValueError, match='max_search_results'):
+            WeightedTraversalBasedRetriever(
+                retriever=_Custom, weight=0.5, retriever_kwargs={'max_search_results': 50}
+            )
 
     def test_kwargs_reach_only_the_class_that_has_them(self):
         composite, *_ = _composite([
