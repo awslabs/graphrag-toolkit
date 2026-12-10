@@ -35,6 +35,10 @@ class FallbackExtractionTransform(TransformComponent):
     batch call, which is the efficient path when nothing fails; if that call
     raises, the same nodes are retried one at a time so the exception is
     attributed to the actual offending node(s) rather than the whole batch.
+    Every node in that batch is retried, including nodes the batch call had
+    already processed, so a wrapped LLM stage is called about twice per node
+    when one node in its batch fails. The failed batch call is logged at
+    warning level, because it is retried rather than final.
 
     Failures are logged the way the retrieval post-processors log theirs
     (e.g. StatementEnhancementPostProcessor): at error level, naming the
@@ -123,7 +127,10 @@ class FallbackExtractionStage(ExtractionStage):
     Stage 0 runs against every node; a node left failed after one stage is
     retried by the next, so only the failed subset moves on at each step.
     A node that fails every stage in the chain is quarantined rather than
-    blocking or corrupting the documents that succeeded.
+    blocking or corrupting the documents that succeeded. Nothing downstream
+    reads the quarantined status: a quarantined node has no topics, so it adds
+    nothing to the graph or vector store. A caller that needs to act on it
+    reads EXTRACTION_STATUS_KEY.
     """
 
     def __init__(self, chain: List[ExtractionStage]):
