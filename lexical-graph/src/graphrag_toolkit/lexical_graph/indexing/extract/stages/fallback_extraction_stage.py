@@ -28,8 +28,8 @@ class FallbackExtractionTransform(TransformComponent):
     that end up quarantined (R13 - "no partial graph", scoped per document).
 
     Per-node isolation is enforced here, not assumed from the wrapped
-    transform: most toolkit stages (NERExtractionStage,
-    LLMTopicExtractionStage, ...) raise outright on failure and have no
+    transform: most toolkit stages (LLMTopicExtractionStage,
+    SchemaFilterStage, ...) raise outright on failure and have no
     opinion about EXTRACTION_STATUS_KEY. A transform is first tried as one
     batch call, which is the efficient path when nothing fails; if that call
     raises, the same nodes are retried one at a time so the exception is
@@ -56,14 +56,13 @@ class FallbackExtractionTransform(TransformComponent):
         specific node(s) that caused it instead of the whole batch."""
         try:
             return list(transform(nodes))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f'{type(transform).__name__} failed on a batch of {len(nodes)} nodes, retrying each node: {e}')
 
         processed = []
         for node in nodes:
             try:
-                [result] = transform([node])
-                processed.append(result)
+                processed.extend(transform([node]))
             except Exception as e:
                 logger.error(f'Error running {type(transform).__name__} for node {node.node_id}: {e}')
                 node.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
@@ -74,10 +73,20 @@ class FallbackExtractionTransform(TransformComponent):
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
         pending = list(nodes)
         resolved = []
+        arrived_failed = {
+            n.node_id for n in pending
+            if n.metadata.get(EXTRACTION_STATUS_KEY) == EXTRACTION_STATUS_FAILED
+        }
 
-        for transform in self.transforms:
+        for i, transform in enumerate(self.transforms):
             if not pending:
                 break
+            if i:
+                for node in pending:
+                    if node.node_id in arrived_failed:
+                        continue
+                    node.metadata.pop(EXTRACTION_STATUS_KEY, None)
+                    node.metadata.pop(EXTRACTION_ERROR_KEY, None)
             processed = self._run_isolated(transform, pending)
             still_failed = []
             for node in processed:

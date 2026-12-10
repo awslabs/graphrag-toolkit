@@ -9,6 +9,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import Ext
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_llm_proposition_extractor_sync import BatchLLMPropositionExtractorSync
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_topic_extractor_sync import BatchTopicExtractorSync
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_config import BatchConfig
+from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.extract.preferred_values import PreferredValuesProvider
 from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
 from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCacheType
@@ -51,6 +52,7 @@ class BatchTopicExtractionStage(ExtractionStage):
         llm: Optional[LLMCacheType] = None,
         entity_classification_provider: Optional[PreferredValuesProvider] = None,
         topic_provider: Optional[PreferredValuesProvider] = None,
+        schema: Optional[ExtractionSchema] = None,
     ):
         self._batch_config = batch_config
         self._use_propositions = use_propositions
@@ -58,6 +60,12 @@ class BatchTopicExtractionStage(ExtractionStage):
         self._llm = llm
         self._entity_classification_provider = entity_classification_provider
         self._topic_provider = topic_provider
+        self._schema = schema
+
+    def with_schema(self, schema: ExtractionSchema) -> None:
+        """Use the pipeline's schema unless the stage was built with its own."""
+        if self._schema is None:
+            self._schema = schema
 
     def input_keys(self) -> List[str]:
         if self._use_propositions:
@@ -75,6 +83,7 @@ class BatchTopicExtractionStage(ExtractionStage):
             llm=self._llm,
             entity_classification_provider=self._entity_classification_provider,
             topic_provider=self._topic_provider,
+            schema_constraints=self._schema.format_as_prompt_constraint() if self._schema else '',
         )
 
     @property

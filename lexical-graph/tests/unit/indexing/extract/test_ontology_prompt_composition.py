@@ -40,9 +40,12 @@ from graphrag_toolkit.lexical_graph.indexing.prompts import (
     EXTRACT_PROPOSITIONS_ANCHOR,
     EXTRACT_PROPOSITIONS_PROMPT,
     EXTRACT_TOPICS_ANCHOR,
+    EXTRACT_TOPICS_JSON_PROMPT,
     EXTRACT_TOPICS_PROMPT,
     ONTOLOGY_CONSTRAINTS_PLACEHOLDER,
+    SCHEMA_CONSTRAINTS_PLACEHOLDER,
     with_ontology_constraints,
+    with_schema_constraints,
 )
 from graphrag_toolkit.lexical_graph.indexing.utils.topic_utils import format_list, format_text
 from graphrag_toolkit.lexical_graph.utils import LLMCache
@@ -51,6 +54,8 @@ from graphrag_toolkit.lexical_graph.utils.llm_concurrency import shutdown as shu
 TEXT = 'Amy Bell works for Example Corp. Example Corp was founded in 1998.'
 
 VOCABULARY_HEADER = '# Vocabulary for this extraction'
+
+SCHEMA_BLOCK = 'Entity types:\n  Person\nSTRICT MODE: Only extract entities and relationships matching the types listed above.'
 ENTITY_TYPES_HEADER = '# Entity types for this extraction'
 
 # Stands in for llm.to_json() when comparing one cache key against another. The
@@ -324,6 +329,45 @@ class TestBraceHandling:
         assert '"{ curly }"' in rendered
 
 
+class TestSchemaConstraints:
+    """An extraction schema block is composed by the same rules as an ontology block."""
+
+    def test_the_shipped_topic_prompt_has_no_schema_slot(self):
+        """The default topic prompt must not carry a schema placeholder."""
+        assert SCHEMA_CONSTRAINTS_PLACEHOLDER not in EXTRACT_TOPICS_PROMPT
+
+    def test_no_schema_returns_the_shipped_prompt_itself(self):
+        """With no schema the composed topic prompt must be the shipped prompt."""
+        assert with_schema_constraints(EXTRACT_TOPICS_PROMPT, '') is EXTRACT_TOPICS_PROMPT
+
+    def test_the_block_lands_before_the_topics_anchor(self):
+        """A schema block must sit immediately before the topics anchor."""
+        composed = with_schema_constraints(EXTRACT_TOPICS_PROMPT, SCHEMA_BLOCK)
+        assert f'{SCHEMA_BLOCK}\n\n{EXTRACT_TOPICS_ANCHOR}' in composed
+
+    def test_a_placeholder_receives_the_block(self):
+        """A template with a schema placeholder must get the block at the placeholder."""
+        composed = with_schema_constraints(EXTRACT_TOPICS_JSON_PROMPT, SCHEMA_BLOCK)
+        assert SCHEMA_CONSTRAINTS_PLACEHOLDER not in composed
+        assert SCHEMA_BLOCK in composed
+
+    def test_an_empty_block_clears_the_placeholder(self):
+        """An empty block must clear a placeholder rather than leave it for the model."""
+        assert SCHEMA_CONSTRAINTS_PLACEHOLDER not in with_schema_constraints(EXTRACT_TOPICS_JSON_PROMPT, '')
+
+    def test_a_template_with_no_anchor_gets_the_block_appended(self):
+        """A custom template with no placeholder or anchor must get the block at the end."""
+        assert with_schema_constraints('Extract {text}', SCHEMA_BLOCK) == f'Extract {{text}}\n\n{SCHEMA_BLOCK}'
+
+    def test_braces_in_the_block_survive_formatting(self):
+        """A prompt argument name inside the block must not be substituted."""
+        composed = with_schema_constraints(EXTRACT_TOPICS_PROMPT, 'Person - named in {text}')
+        rendered = PromptTemplate(template=composed).format(
+            text='CHUNK', preferred_entity_classifications='', preferred_topics=''
+        )
+        assert 'named in CHUNK' not in rendered
+
+
 class TestTopicExtractorRenderPoint:
     """TopicExtractor composes the block at the point it renders the prompt."""
 
@@ -349,9 +393,16 @@ class TestTopicExtractorRenderPoint:
             text=format_text(TEXT),
             preferred_entity_classifications=format_list([]),
             preferred_topics=format_list([]),
-            schema_constraints='',
         )
         assert prompts == [expected]
+
+    @pytest.mark.asyncio
+    async def test_the_schema_block_reaches_the_prompt(self):
+        """A configured schema block must be in the prompt the model is handed."""
+        (prompts, patched) = capture_prompts()
+        with patched:
+            await self.extractor(schema_constraints=SCHEMA_BLOCK).aextract([TextNode(text=TEXT, id_='chunk-1')])
+        assert f'{SCHEMA_BLOCK}\n\n{EXTRACT_TOPICS_ANCHOR}' in prompts[0]
 
     @pytest.mark.asyncio
     async def test_the_vocabulary_reaches_the_prompt(self, company_topic_constraints):
@@ -485,6 +536,28 @@ class TestBatchTopicExtractorSync:
         rendered = '\n'.join(body['modelInput'])
         assert VOCABULARY_HEADER not in rendered
         assert body['recordId'] == 'chunk-1'
+
+    def test_the_request_body_has_no_unfilled_schema_slot(self, tmp_path):
+        """The batch prompt must not reach Bedrock with a literal {schema_constraints}."""
+        body = self.request_body(tmp_path)
+        rendered = '\n'.join(body['modelInput'])
+        assert '{schema_constraints}' not in rendered
+
+    def test_the_schema_block_reaches_the_request_body(self, tmp_path):
+        """A schema block given to the batch extractor must be in the Bedrock request."""
+        body = self.request_body(tmp_path, schema_constraints=SCHEMA_BLOCK)
+        assert f'{SCHEMA_BLOCK}\n\n{EXTRACT_TOPICS_ANCHOR}' in '\n'.join(body['modelInput'])
+
+    def test_run_non_batch_extractor_forwards_the_schema_block(self, tmp_path):
+        """The per-record fallback extractor must be built with the same schema block."""
+        extractor = self.extractor(tmp_path, schema_constraints=SCHEMA_BLOCK)
+        inner = Mock()
+        inner.extract.return_value = [{TOPICS_KEY: {'topics': []}}]
+
+        with patch(f'{self.MODULE}.TopicExtractor', return_value=inner) as constructed:
+            extractor._run_non_batch_extractor([TextNode(text=TEXT, id_='chunk-1')])
+
+        assert constructed.call_args.kwargs['schema_constraints'] == SCHEMA_BLOCK
 
     def test_run_non_batch_extractor_forwards_the_block(
         self, tmp_path, company_topic_constraints
