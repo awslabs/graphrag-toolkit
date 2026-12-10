@@ -111,18 +111,6 @@ When `strict=False` (the default), the filter stage passes everything through un
 
 When `schema` is provided to `ExtractionConfig.from_stages()`, it is automatically injected into the `LLMTopicExtractionStage` and `BatchTopicExtractionStage` prompts — guiding the LLM to focus on your entity types and relationships during extraction, not just during filtering.
 
-## Using JSON Output for Topic Extraction
-
-The `TopicExtractor` now supports JSON-formatted LLM output, which is more reliable than text parsing:
-
-```python
-from graphrag_toolkit.lexical_graph.indexing.extract import TopicExtractor
-
-extractor = TopicExtractor(output_format='json')
-```
-
-When `output_format='json'`, the extractor tries JSON parsing first and falls back to the legacy text parser if JSON parsing fails. No stage exposes `output_format` yet, so this applies only to a `TopicExtractor` you construct yourself.
-
 ## Using Local Proposition Extraction
 
 Skip the LLM for proposition extraction and use a local transformer model instead:
