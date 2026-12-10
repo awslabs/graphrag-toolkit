@@ -82,6 +82,7 @@ class FallbackExtractionTransform(TransformComponent):
         return processed
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
+        position = {n.node_id: i for i, n in enumerate(nodes)}
         pending = list(nodes)
         resolved = []
         arrived_failed = {
@@ -112,7 +113,8 @@ class FallbackExtractionTransform(TransformComponent):
             node.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_QUARANTINED
             resolved.append(node)
 
-        return resolved
+        # Input order keeps a source document's chunks contiguous downstream.
+        return sorted(resolved, key=lambda n: position.get(n.node_id, len(position)))
 
 
 class FallbackExtractionStage(ExtractionStage):

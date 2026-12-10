@@ -368,3 +368,16 @@ class TestFallbackExtractionTransformPickling:
         with pytest.raises(TypeError):
             pickle.dumps(stage.as_transform())
 
+
+class TestFallbackExtractionTransformOrder:
+
+    def test_nodes_come_back_in_input_order(self):
+        """Recovered and quarantined nodes must keep their input positions so a source document stays contiguous."""
+        nodes = [node('a1'), node('a2'), node('b1'), node('b2')]
+        stage = FallbackExtractionStage(chain=[
+            CustomExtractionStage(extractor_fn=fails_for({'a1', 'b2'}, 'first'), output_keys=['out']),
+            CustomExtractionStage(extractor_fn=fails_for({'b2'}, 'second'), output_keys=['out']),
+        ])
+        result = stage.as_transform()(nodes)
+        assert [n.text for n in result] == ['a1', 'a2', 'b1', 'b2']
+
