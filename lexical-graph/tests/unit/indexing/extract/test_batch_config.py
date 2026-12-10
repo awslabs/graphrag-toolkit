@@ -23,7 +23,7 @@ class TestBatchConfigInitialization:
         assert config.s3_encryption_key_id is None
         assert config.subnet_ids == []
         assert config.security_group_ids == []
-        assert config.max_batch_size == 25000
+        assert config.max_batch_size == 3000
         assert config.max_num_concurrent_batches == 3
         assert config.delete_on_success is True
     
@@ -71,14 +71,14 @@ class TestBatchConfigDefaults:
     """Tests for BatchConfig default values."""
     
     def test_default_max_batch_size(self):
-        """Verify default max_batch_size is 25000."""
+        """The default max_batch_size must be 3000."""
         config = BatchConfig(
             role_arn="arn:aws:iam::123456789012:role/test-role",
             region="us-east-1",
             bucket_name="test-bucket"
         )
         
-        assert config.max_batch_size == 25000
+        assert config.max_batch_size == 3000
     
     def test_default_max_num_concurrent_batches(self):
         """Verify default max_num_concurrent_batches is 3."""

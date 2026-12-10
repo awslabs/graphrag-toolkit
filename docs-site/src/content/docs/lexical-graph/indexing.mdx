@@ -458,7 +458,7 @@ You can use [Amazon Bedrock batch inference](https://docs.aws.amazon.com/bedrock
 | `s3_encryption_key_id` | KMS key ID for S3 object encryption | No |
 | `subnet_ids` | VPC subnet IDs for the batch job network configuration | No |
 | `security_group_ids` | VPC security group IDs | No |
-| `max_batch_size` | Maximum records per batch job (Bedrock limit: 50,000; jobs under 100 records are skipped and processed inline) | `25000` |
+| `max_batch_size` | Maximum records per batch job (toolkit maximum: 50,000; jobs under 100 records are skipped and processed inline) | `3000` |
 | `max_num_concurrent_batches` | Maximum concurrent batch jobs per worker | `3` |
 | `delete_on_success` | Whether to delete S3 job files after a successful run | `True` |
 
