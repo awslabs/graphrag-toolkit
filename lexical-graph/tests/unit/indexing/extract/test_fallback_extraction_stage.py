@@ -350,3 +350,21 @@ class TestFallbackExtractionTransformBatchRetry:
         [result] = transform([arrived])
 
         assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
+
+
+def closure_extractor():
+    suffix = '!'
+    return lambda n: {'out': n.text + suffix}
+
+
+class TestFallbackExtractionTransformPickling:
+
+    def test_an_unpicklable_chain_member_raises_when_pickled(self):
+        """A chain holding an unpicklable callable must raise on pickling rather than lose its transforms."""
+        import pickle
+        stage = FallbackExtractionStage(chain=[
+            CustomExtractionStage(extractor_fn=closure_extractor(), output_keys=['out']),
+        ])
+        with pytest.raises(TypeError):
+            pickle.dumps(stage.as_transform())
+

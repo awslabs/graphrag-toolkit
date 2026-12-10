@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import pickle
 from typing import Any, List, Sequence
 
 from llama_index.core.schema import BaseNode, TransformComponent
@@ -50,6 +51,16 @@ class FallbackExtractionTransform(TransformComponent):
     transforms: List[Any] = Field(description='Ordered fallback chain')
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def __getstate__(self):
+        # llama-index silently drops an unpicklable field when sending this to a worker.
+        try:
+            pickle.dumps(self.transforms)
+        except Exception as e:
+            raise TypeError(
+                f'FallbackExtractionStage: a stage in the chain cannot be sent to extraction worker processes ({e})'
+            ) from e
+        return super().__getstate__()
 
     def _run_isolated(self, transform, nodes: List[BaseNode]) -> List[BaseNode]:
         """Run transform over nodes, attributing a raised exception to the

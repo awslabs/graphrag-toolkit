@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import pickle
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from llama_index.core.schema import BaseNode, TransformComponent
@@ -35,6 +36,17 @@ class CustomExtractionTransform(TransformComponent):
     name: str = Field(default='CustomExtractionStage', description='Stage name, used in log messages')
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def __getstate__(self):
+        # llama-index silently drops an unpicklable field when sending this to a worker.
+        try:
+            pickle.dumps(self.extractor_fn)
+        except Exception as e:
+            raise TypeError(
+                f'{self.name}: extractor_fn cannot be sent to extraction worker processes ({e}). '
+                'Use a module-level function, or set GraphRAGConfig.extraction_num_workers = 1.'
+            ) from e
+        return super().__getstate__()
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
         for node in nodes:
