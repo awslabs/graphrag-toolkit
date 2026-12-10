@@ -40,7 +40,6 @@ from graphrag_toolkit.lexical_graph.indexing.prompts import (
     EXTRACT_PROPOSITIONS_ANCHOR,
     EXTRACT_PROPOSITIONS_PROMPT,
     EXTRACT_TOPICS_ANCHOR,
-    EXTRACT_TOPICS_JSON_PROMPT,
     EXTRACT_TOPICS_PROMPT,
     ONTOLOGY_CONSTRAINTS_PLACEHOLDER,
     SCHEMA_CONSTRAINTS_PLACEHOLDER,
@@ -54,6 +53,8 @@ from graphrag_toolkit.lexical_graph.utils.llm_concurrency import shutdown as shu
 TEXT = 'Amy Bell works for Example Corp. Example Corp was founded in 1998.'
 
 VOCABULARY_HEADER = '# Vocabulary for this extraction'
+
+SCHEMA_SLOT_TEMPLATE = 'Extract from {text}\n\n{schema_constraints}\n\nRespond in the usual format.'
 
 SCHEMA_BLOCK = 'Entity types:\n  Person\nSTRICT MODE: Only extract entities and relationships matching the types listed above.'
 ENTITY_TYPES_HEADER = '# Entity types for this extraction'
@@ -347,13 +348,13 @@ class TestSchemaConstraints:
 
     def test_a_placeholder_receives_the_block(self):
         """A template with a schema placeholder must get the block at the placeholder."""
-        composed = with_schema_constraints(EXTRACT_TOPICS_JSON_PROMPT, SCHEMA_BLOCK)
+        composed = with_schema_constraints(SCHEMA_SLOT_TEMPLATE, SCHEMA_BLOCK)
         assert SCHEMA_CONSTRAINTS_PLACEHOLDER not in composed
         assert SCHEMA_BLOCK in composed
 
     def test_an_empty_block_clears_the_placeholder(self):
         """An empty block must clear a placeholder rather than leave it for the model."""
-        assert SCHEMA_CONSTRAINTS_PLACEHOLDER not in with_schema_constraints(EXTRACT_TOPICS_JSON_PROMPT, '')
+        assert SCHEMA_CONSTRAINTS_PLACEHOLDER not in with_schema_constraints(SCHEMA_SLOT_TEMPLATE, '')
 
     def test_a_template_with_no_anchor_gets_the_block_appended(self):
         """A custom template with no placeholder or anchor must get the block at the end."""
