@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import pickle
 from typing import Any, List, Sequence
 
 from llama_index.core.schema import BaseNode, TransformComponent
@@ -25,7 +26,7 @@ class FallbackExtractionTransform(TransformComponent):
     Only the nodes left failed after one stage are passed to the next. A
     node failing every stage is tagged quarantined rather than raised or
     dropped, so succeeded nodes are never held up by, or corrupted by, nodes
-    that end up quarantined (R13 - "no partial graph", scoped per document).
+    that end up quarantined.
 
     Per-node isolation is enforced here, not assumed from the wrapped
     transform: most toolkit stages (LLMTopicExtractionStage,
@@ -34,6 +35,10 @@ class FallbackExtractionTransform(TransformComponent):
     batch call, which is the efficient path when nothing fails; if that call
     raises, the same nodes are retried one at a time so the exception is
     attributed to the actual offending node(s) rather than the whole batch.
+    Every node in that batch is retried, including nodes the batch call had
+    already processed, so a wrapped LLM stage is called about twice per node
+    when one node in its batch fails. The failed batch call is logged at
+    warning level, because it is retried rather than final.
 
     Failures are logged the way the retrieval post-processors log theirs
     (e.g. StatementEnhancementPostProcessor): at error level, naming the
@@ -50,6 +55,16 @@ class FallbackExtractionTransform(TransformComponent):
     transforms: List[Any] = Field(description='Ordered fallback chain')
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def __getstate__(self):
+        # llama-index silently drops an unpicklable field when sending this to a worker.
+        try:
+            pickle.dumps(self.transforms)
+        except Exception as e:
+            raise TypeError(
+                f'FallbackExtractionStage: a stage in the chain cannot be sent to extraction worker processes ({e})'
+            ) from e
+        return super().__getstate__()
 
     def _run_isolated(self, transform, nodes: List[BaseNode]) -> List[BaseNode]:
         """Run transform over nodes, attributing a raised exception to the
@@ -71,6 +86,7 @@ class FallbackExtractionTransform(TransformComponent):
         return processed
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
+        position = {n.node_id: i for i, n in enumerate(nodes)}
         pending = list(nodes)
         resolved = []
         arrived_failed = {
@@ -101,7 +117,8 @@ class FallbackExtractionTransform(TransformComponent):
             node.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_QUARANTINED
             resolved.append(node)
 
-        return resolved
+        # Input order keeps a source document's chunks contiguous downstream.
+        return sorted(resolved, key=lambda n: position.get(n.node_id, len(position)))
 
 
 class FallbackExtractionStage(ExtractionStage):
@@ -110,13 +127,20 @@ class FallbackExtractionStage(ExtractionStage):
     Stage 0 runs against every node; a node left failed after one stage is
     retried by the next, so only the failed subset moves on at each step.
     A node that fails every stage in the chain is quarantined rather than
-    blocking or corrupting the documents that succeeded.
+    blocking or corrupting the documents that succeeded. Nothing downstream
+    reads the quarantined status: a quarantined node has no topics, so it adds
+    nothing to the graph or vector store. A caller that needs to act on it
+    reads EXTRACTION_STATUS_KEY.
     """
 
     def __init__(self, chain: List[ExtractionStage]):
         if not chain:
             raise ValueError('FallbackExtractionStage requires at least one stage')
         self._chain = list(chain)
+
+    def with_schema(self, schema) -> None:
+        for stage in self._chain:
+            stage.with_schema(schema)
 
     def input_keys(self) -> List[str]:
         return self._chain[0].input_keys()

@@ -8,7 +8,7 @@ from llama_index.core.schema import TransformComponent
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import ExtractionStage
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.extract.topic_extractor import TopicExtractor
-from graphrag_toolkit.lexical_graph.indexing.extract.preferred_values import PreferredValuesProvider, default_preferred_values
+from graphrag_toolkit.lexical_graph.indexing.extract.preferred_values import PreferredValuesProvider
 from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
 from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCacheType
 

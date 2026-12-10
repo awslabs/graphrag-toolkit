@@ -147,7 +147,7 @@ class TestFallbackExtractionStageRecovery:
 
 
 class TestFallbackExtractionStagePerDocumentIsolationInABatch:
-    """R13/R17: within one batch call, each document's outcome is independent."""
+    """Within one batch call, each document's outcome is independent."""
 
     def test_mixed_outcomes_resolve_independently_in_a_single_batch_call(self):
         primary = CustomExtractionStage(
@@ -350,3 +350,58 @@ class TestFallbackExtractionTransformBatchRetry:
         [result] = transform([arrived])
 
         assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
+
+    def test_a_failed_status_the_node_arrives_with_is_kept_by_a_custom_stage(self):
+        """A node that arrives failed must stay failed when the chain holds a custom stage."""
+        arrived = node('a')
+        arrived.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
+        stage = FallbackExtractionStage(chain=[
+            CustomExtractionStage(extractor_fn=always_succeeds('fb'), output_keys=['out']),
+        ])
+
+        [result] = stage.as_transform()([arrived])
+
+        assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
+
+
+def closure_extractor():
+    suffix = '!'
+    return lambda n: {'out': n.text + suffix}
+
+
+class TestFallbackExtractionTransformPickling:
+
+    def test_an_unpicklable_chain_member_raises_when_pickled(self):
+        """A chain holding an unpicklable callable must raise on pickling rather than lose its transforms."""
+        import pickle
+        stage = FallbackExtractionStage(chain=[
+            CustomExtractionStage(extractor_fn=closure_extractor(), output_keys=['out']),
+        ])
+        with pytest.raises(TypeError):
+            pickle.dumps(stage.as_transform())
+
+
+class TestFallbackExtractionTransformOrder:
+
+    def test_nodes_come_back_in_input_order(self):
+        """Recovered and quarantined nodes must keep their input positions so a source document stays contiguous."""
+        nodes = [node('a1'), node('a2'), node('b1'), node('b2')]
+        stage = FallbackExtractionStage(chain=[
+            CustomExtractionStage(extractor_fn=fails_for({'a1', 'b2'}, 'first'), output_keys=['out']),
+            CustomExtractionStage(extractor_fn=fails_for({'b2'}, 'second'), output_keys=['out']),
+        ])
+        result = stage.as_transform()(nodes)
+        assert [n.text for n in result] == ['a1', 'a2', 'b1', 'b2']
+
+
+class TestFallbackExtractionStageSchema:
+
+    def test_the_schema_reaches_every_stage_in_the_chain(self):
+        """with_schema on a fallback stage must reach the stages it wraps."""
+        from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema, EntityTypeConfig
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.llm_topic_extraction_stage import LLMTopicExtractionStage
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()})
+        inner = LLMTopicExtractionStage()
+        FallbackExtractionStage(chain=[inner]).with_schema(schema)
+        assert inner._schema is schema

@@ -108,7 +108,7 @@ class TestCustomExtractionStageFailureIsolation:
         assert 'boom: bad input' in result.metadata[EXTRACTION_ERROR_KEY]
 
     def test_one_failing_document_does_not_affect_siblings_in_the_same_batch(self):
-        """Per-document isolation (R13): one bad document in a batch of many
+        """Per-document isolation: one bad document in a batch of many
         must not block or corrupt extraction for the rest."""
 
         def flaky(n):
@@ -150,3 +150,44 @@ class TestCustomExtractionStageComposesWithPipelineBuilder:
         config = ExtractionConfig.from_stages([stage])
 
         assert config.stages == [stage]
+
+
+def module_level_extractor(n):
+    return {'out': n.text.upper()}
+
+
+def closure_extractor():
+    suffix = '!'
+    return lambda n: {'out': n.text + suffix}
+
+
+class TestCustomExtractionStageCrossesTheWorkerBoundary:
+    """Extraction workers receive the transform by pickling; a callable that cannot be pickled must fail loudly."""
+
+    def test_a_module_level_function_survives_pickling(self):
+        """A module-level extractor_fn must still work after a pickle round trip."""
+        import pickle
+        transform = pickle.loads(pickle.dumps(
+            CustomExtractionStage(extractor_fn=module_level_extractor).as_transform()
+        ))
+        [result] = transform([node('abc')])
+        assert result.metadata['out'] == 'ABC'
+
+    def test_an_unpicklable_function_raises_when_pickled(self):
+        """A closure extractor_fn must raise on pickling rather than be dropped from the transform."""
+        import pickle
+        transform = CustomExtractionStage(extractor_fn=closure_extractor()).as_transform()
+        with pytest.raises(TypeError, match='extractor_fn'):
+            pickle.dumps(transform)
+
+    def test_a_two_worker_pipeline_raises_for_an_unpicklable_function(self):
+        """run_pipeline with worker processes must raise instead of writing nothing."""
+        from llama_index.core.ingestion import IngestionPipeline
+        from graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils import run_pipeline
+
+        pipeline = IngestionPipeline(
+            transformations=[CustomExtractionStage(extractor_fn=closure_extractor()).as_transform()],
+            disable_cache=True,
+        )
+        with pytest.raises(TypeError, match='extractor_fn'):
+            list(run_pipeline(pipeline, [[node('a')], [node('b')]], num_workers=2))

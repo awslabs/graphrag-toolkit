@@ -44,7 +44,7 @@ class SchemaFilter(TransformComponent):
             return True
 
         def keep_fact(fact) -> bool:
-            if allowed_relationships and fact.predicate.value.upper() not in allowed_relationships:
+            if allowed_relationships and fact.object is not None and fact.predicate.value.upper() not in allowed_relationships:
                 return False
             if canonical_types:
                 if not conforms(fact.subject):
