@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import List
 
 from llama_index.core.schema import TransformComponent
 

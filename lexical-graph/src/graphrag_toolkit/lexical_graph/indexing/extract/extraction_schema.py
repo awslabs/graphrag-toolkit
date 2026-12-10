@@ -24,8 +24,9 @@ class ExtractionSchema:
     """Schema defining allowed entity types, relationship types, and constraints.
 
     When provided to the extraction pipeline, the schema:
-    - Feeds entity type names into the extraction prompt as preferred classifications
-    - Filters non-matching entities/relationships when strict=True
+    - Adds its entity and relationship types to the topic extraction prompt as a constraint block
+    - Filters out-of-schema entities and facts when strict=True; relationship_types apply
+      to facts with an object, and attribute facts are judged by their subject's type
 
     Attributes:
         entity_types: Mapping of entity type name to its configuration.
