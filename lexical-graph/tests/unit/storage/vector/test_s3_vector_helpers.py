@@ -373,3 +373,52 @@ class TestCheckVectorBucket:
             check_vector_bucket(client, 'my-bucket')
 
         assert e.value.response['Error']['Code'] == 'AccessDeniedException'
+
+
+class TestClientInitialization:
+    """`client` hands out a client only once the bucket and index check passed."""
+
+    def _index(self):
+        return svi.S3VectorIndex.model_construct(
+            index_name='chunk',
+            bucket_name='my-bucket',
+            prefix=None,
+            kms_key_arn=None,
+            embed_model=MagicMock(),
+            dimensions=3,
+            tenant_id=TenantId(),
+            initialized=False,
+            writeable=True,
+        )
+
+    def _config(self, client):
+        config = MagicMock()
+        config.session.client.return_value = client
+        return patch.object(svi, 'GraphRAGConfig', config)
+
+    def test_missing_bucket_raises_on_every_access(self):
+        index = self._index()
+        client = MagicMock()
+        client.get_vector_bucket.side_effect = _client_error('NotFoundException')
+
+        with self._config(client):
+            for _ in range(2):
+                with pytest.raises(ConfigurationError, match="'my-bucket' does not exist"):
+                    index.client
+
+        assert client.get_vector_bucket.call_count == 2
+        assert index.initialized is False
+        client.create_index.assert_not_called()
+
+    def test_existing_bucket_and_index_initializes_once(self):
+        index = self._index()
+        client = MagicMock()
+
+        with self._config(client) as config:
+            assert index.client is client
+            assert index.client is client
+
+        assert index.initialized is True
+        assert config.session.client.call_count == 1
+        client.get_vector_bucket.assert_called_once_with(vectorBucketName='my-bucket')
+        client.get_index.assert_called_once_with(vectorBucketName='my-bucket', indexName='chunk')

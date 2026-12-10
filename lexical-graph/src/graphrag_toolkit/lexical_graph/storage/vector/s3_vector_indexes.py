@@ -484,8 +484,11 @@ class S3VectorIndex(VectorIndex):
     def client(self):
         if self._client is None:
             session = GraphRAGConfig.session
-            self._client = session.client('s3vectors')
-            self._init_index(self._client)
+            client = session.client('s3vectors')
+            # Cache the client only once the bucket and index check has passed,
+            # so a missing bucket fails every call, not just the first one.
+            self._init_index(client)
+            self._client = client
         return self._client
     
     def underlying_index_name(self) -> str:
