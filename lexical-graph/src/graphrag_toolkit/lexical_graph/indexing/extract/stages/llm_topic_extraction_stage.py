@@ -32,6 +32,11 @@ class LLMTopicExtractionStage(ExtractionStage):
         self._topic_provider = topic_provider
         self._schema = schema
 
+    def with_schema(self, schema: ExtractionSchema) -> None:
+        """Use the pipeline's schema unless the stage was built with its own."""
+        if self._schema is None:
+            self._schema = schema
+
     def input_keys(self) -> List[str]:
         if self._use_propositions:
             return [PROPOSITIONS_KEY]

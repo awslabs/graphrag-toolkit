@@ -32,7 +32,6 @@ from graphrag_toolkit.lexical_graph.indexing.extract import OntologyFilter
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import ExtractionStage
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.extract.pipeline_builder import PipelineBuilder
-from graphrag_toolkit.lexical_graph.indexing.extract.stages.llm_topic_extraction_stage import LLMTopicExtractionStage
 from graphrag_toolkit.lexical_graph.indexing.build import BuildPipeline
 from graphrag_toolkit.lexical_graph.indexing.build import VectorIndexing
 from graphrag_toolkit.lexical_graph.indexing.build import GraphConstruction
@@ -454,9 +453,8 @@ class LexicalGraphIndex():
             schema = config.extraction.schema
             builder = PipelineBuilder()
             for stage in config.extraction.stages:
-                # Auto-inject schema into LLMTopicExtractionStage if not already set
-                if schema and isinstance(stage, LLMTopicExtractionStage) and stage._schema is None:
-                    stage._schema = schema
+                if schema:
+                    stage.with_schema(schema)
                 builder.add(stage)
             components.extend(builder.build())
             logger.info(

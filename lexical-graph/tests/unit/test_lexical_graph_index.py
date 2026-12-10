@@ -170,6 +170,23 @@ class TestCustomPipelineIntegration:
         # Schema should be injected into the topic stage
         assert topic_stage._schema == schema
 
+    def test_from_stages_schema_injected_into_batch_topic_stage(self):
+        """The pipeline schema must reach a BatchTopicExtractionStage as well as the LLM topic stage."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.batch_stages import BatchTopicExtractionStage
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()})
+        batch_stage = BatchTopicExtractionStage(batch_config=Mock())
+        extraction_config = ExtractionConfig.from_stages(
+            stages=[LLMPropositionStage(), batch_stage],
+            schema=schema,
+        )
+
+        with patch('graphrag_toolkit.lexical_graph.lexical_graph_index.PipelineBuilder'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+        assert batch_stage._schema is schema
+
     def test_from_stages_refuses_an_ontology(self, company_ontology):
         """A config with custom stages must refuse an ontology rather than drop it."""
         from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
