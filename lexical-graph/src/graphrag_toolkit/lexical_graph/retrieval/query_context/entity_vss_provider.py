@@ -47,11 +47,11 @@ class EntityVSSProvider(EntityProviderBase):
             cypher = f"""
             // get entities for topic ids
             MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(:`__Statement__`)
-            <-[:`__SUPPORTS__`]-()<-[:`__SUBJECT__`|`__OBJECT__`]-(entity)
+            <-[:`__SUPPORTS__`]-(:`__Fact__`)<-[:`__SUBJECT__`|`__OBJECT__`]-(entity:`__Entity__`)
             WHERE {self.graph_store.node_id("t.topicId")} in $nodeIds
             AND entity.class <> '__Local_Entity__'
             WITH DISTINCT entity
-            MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->()
+            MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)
             WITH entity, count(r) AS score ORDER BY score DESC LIMIT $limit
             RETURN {{
                 {node_result('entity', self.graph_store.node_id('entity.entityId'), properties=['value', 'class'])},
@@ -63,11 +63,11 @@ class EntityVSSProvider(EntityProviderBase):
             cypher = f"""
             // get entities for chunk ids
             MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Statement__`)
-            <-[:`__SUPPORTS__`]-()<-[:`__SUBJECT__`|`__OBJECT__`]-(entity)
+            <-[:`__SUPPORTS__`]-(:`__Fact__`)<-[:`__SUBJECT__`|`__OBJECT__`]-(entity:`__Entity__`)
             WHERE {self.graph_store.node_id("c.chunkId")} in $nodeIds
             AND entity.class <> '__Local_Entity__'
             WITH DISTINCT entity
-            MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->()
+            MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)
             WITH entity, count(r) AS score ORDER BY score DESC LIMIT $limit
             RETURN {{
                 {node_result('entity', self.graph_store.node_id('entity.entityId'), properties=['value', 'class'])},
