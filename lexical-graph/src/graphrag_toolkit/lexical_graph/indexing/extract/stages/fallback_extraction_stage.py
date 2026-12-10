@@ -131,6 +131,10 @@ class FallbackExtractionStage(ExtractionStage):
             raise ValueError('FallbackExtractionStage requires at least one stage')
         self._chain = list(chain)
 
+    def with_schema(self, schema) -> None:
+        for stage in self._chain:
+            stage.with_schema(schema)
+
     def input_keys(self) -> List[str]:
         return self._chain[0].input_keys()
 

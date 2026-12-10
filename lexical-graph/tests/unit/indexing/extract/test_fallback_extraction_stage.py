@@ -381,3 +381,15 @@ class TestFallbackExtractionTransformOrder:
         result = stage.as_transform()(nodes)
         assert [n.text for n in result] == ['a1', 'a2', 'b1', 'b2']
 
+
+class TestFallbackExtractionStageSchema:
+
+    def test_the_schema_reaches_every_stage_in_the_chain(self):
+        """with_schema on a fallback stage must reach the stages it wraps."""
+        from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema, EntityTypeConfig
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.llm_topic_extraction_stage import LLMTopicExtractionStage
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()})
+        inner = LLMTopicExtractionStage()
+        FallbackExtractionStage(chain=[inner]).with_schema(schema)
+        assert inner._schema is schema
