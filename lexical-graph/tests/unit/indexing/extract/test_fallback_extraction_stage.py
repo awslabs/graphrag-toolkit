@@ -351,6 +351,18 @@ class TestFallbackExtractionTransformBatchRetry:
 
         assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
 
+    def test_a_failed_status_the_node_arrives_with_is_kept_by_a_custom_stage(self):
+        """A node that arrives failed must stay failed when the chain holds a custom stage."""
+        arrived = node('a')
+        arrived.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
+        stage = FallbackExtractionStage(chain=[
+            CustomExtractionStage(extractor_fn=always_succeeds('fb'), output_keys=['out']),
+        ])
+
+        [result] = stage.as_transform()([arrived])
+
+        assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
+
 
 def closure_extractor():
     suffix = '!'

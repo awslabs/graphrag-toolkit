@@ -52,10 +52,6 @@ class CustomExtractionTransform(TransformComponent):
         for node in nodes:
             try:
                 result = self.extractor_fn(node) or {}
-                # Clear a status left by an earlier stage in a fallback chain,
-                # so a recovered node is not still flagged from its failure there.
-                node.metadata.pop(EXTRACTION_STATUS_KEY, None)
-                node.metadata.pop(EXTRACTION_ERROR_KEY, None)
                 node.metadata.update(result)
             except Exception as e:
                 logger.error(f'Error running {self.name} for node {node.node_id}: {e}')
