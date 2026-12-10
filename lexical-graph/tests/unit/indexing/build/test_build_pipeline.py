@@ -3,6 +3,7 @@
 
 import pytest
 from unittest.mock import MagicMock, Mock, patch
+from llama_index.core.schema import TextNode, TransformComponent
 from graphrag_toolkit.lexical_graph.indexing.build.build_pipeline import BuildPipeline, NodeFilter
 
 
@@ -166,3 +167,47 @@ class TestBuildPipelineWorkerPool:
         spawn, _ = self._run(self._pipeline(2), 0, run_pipeline)
 
         spawn.assert_not_called()
+
+
+class _StampWorkerPid(TransformComponent):
+    """Top-level so spawn can import it. Records which process ran the job."""
+
+    def __call__(self, nodes, **kwargs):
+        import os
+        for node in nodes:
+            node.metadata['pid'] = os.getpid()
+        return nodes
+
+
+class TestBuildPipelineRealWorkerPool:
+    """build() on a real two-worker spawn pool, with no mocked pool or run_pipeline."""
+
+    def test_no_worker_process_is_left_after_the_generator_closes(self):
+        import os
+        from graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils import spawn_worker_pool
+
+        with patch(f'{_BUILD}.multiprocessing.cpu_count', return_value=8):
+            pipeline = BuildPipeline(components=[_StampWorkerPid()], num_workers=2, batch_size=2)
+        pipeline._to_node_batches = lambda source_doc_batches, build_timestamp: [
+            [TextNode(text=f'{build_timestamp}-{i}', id_=f'{build_timestamp}-{i}')]
+            for i, _ in enumerate(source_doc_batches)
+        ]
+
+        pools = []
+
+        def spawn(num_workers):
+            pools.append(spawn_worker_pool(num_workers))
+            return pools[-1]
+
+        with patch(f'{_BUILD}.source_documents_from_source_types', side_effect=lambda inputs: list(inputs)), \
+             patch(f'{_BUILD}.spawn_worker_pool', side_effect=spawn):
+            outputs = pipeline.build([Mock(nodes=[]) for _ in range(6)])
+            first = next(outputs)
+            workers = list(pools[0]._processes.values())
+            outputs.close()
+
+        assert len(pools) == 1
+        assert first.metadata['pid'] != os.getpid()
+        assert 1 <= len(workers) <= 2
+        assert not any(worker.is_alive() for worker in workers)
+        assert not pools[0]._processes

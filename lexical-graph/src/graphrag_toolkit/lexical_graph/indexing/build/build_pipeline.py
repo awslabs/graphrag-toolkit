@@ -394,7 +394,9 @@ class BuildPipeline():
                     except Exception:
                         logger.warning("ProgressMonitor raised an exception during build tracking", exc_info=True)
         finally:
-            # cancel_futures: a caller that stops reading early (or an error in
-            # a batch) leaves no queued job to run against a closed run.
+            # cancel_futures is a safeguard. Each batch is split into at most
+            # num_workers jobs, so no job is waiting in the queue today; if that
+            # split ever changes, a caller that stops reading early (or an error
+            # in a batch) still leaves no queued job to run against a closed run.
             if pool is not None:
                 pool.shutdown(wait=True, cancel_futures=True)
