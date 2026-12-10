@@ -3,11 +3,14 @@
 
 """Tests for ChunkBasedSemanticSearch and SemanticChunkBeamGraphSearch."""
 
+import re
 from unittest.mock import MagicMock
 
 import numpy as np
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_semantic_search import (
     ChunkBasedSemanticSearch,
 )
@@ -32,6 +35,20 @@ def _chunk_node(chunk_id):
     )
 
 
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
+
+
+def _unlabeled_nodes(cypher):
+    """Node patterns written without a label, such as (l) or (), in the MATCH lines."""
+    lines = [line for line in cypher.splitlines() if line.strip().startswith('MATCH')]
+    return re.findall(r'\((?:[a-z]\w*)?\)', ' '.join(lines))
+
+
 class TestChunkBasedSemanticSearch:
     def test_creates_default_initial_and_graph_retrievers(self):
         gs, vs = _stores()
@@ -44,6 +61,17 @@ class TestChunkBasedSemanticSearch:
         gs.execute_query.return_value = [{'l': 's1'}]
         retriever = ChunkBasedSemanticSearch(gs, vs)
         assert retriever.chunk_based_graph_search('c1') == ['s1']
+
+    def test_chunk_based_graph_search_labels_every_node_and_starts_at_the_chunk(self):
+        gs, vs = _stores()
+        gs.execute_query.return_value = []
+        ChunkBasedSemanticSearch(gs, vs).chunk_based_graph_search('c1')
+        cypher, parameters = gs.execute_query.call_args.args
+        assert 'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)' in cypher
+        assert _unlabeled_nodes(cypher) == []
+        assert 'WHERE c.chunkId = $chunkId' in cypher
+        assert parameters['chunkId'] == 'c1'
+        _assert_tenant_labels(cypher, '__Chunk__', '__Topic__', '__Statement__')
 
     def test_get_start_node_ids_dedups_initial_retriever_outputs(self):
         gs, vs = _stores()

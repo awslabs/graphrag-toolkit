@@ -3,10 +3,14 @@
 
 """Tests for entity_based_search, entity_network_search, entity_context_search."""
 
+import re
 from unittest.mock import MagicMock, patch
 
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
+from graphrag_toolkit.lexical_graph.errors import GraphQueryError
 from graphrag_toolkit.lexical_graph.retrieval.model import (
     Entity,
     EntityContext,
@@ -56,6 +60,20 @@ def _se(entity_id, value='v', classification='c'):
     )
 
 
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
+
+
+def _unlabeled_nodes(cypher):
+    """Node patterns written without a label, such as (l) or (), in the MATCH lines."""
+    lines = [line for line in cypher.splitlines() if line.strip().startswith('MATCH')]
+    return re.findall(r'\((?:[a-z]\w*)?\)', ' '.join(lines))
+
+
 class TestEntityBasedSearch:
     def test_get_start_node_ids_returns_unique_entity_ids(self):
         graph_store, vector_store = _stores()
@@ -84,12 +102,52 @@ class TestEntityBasedSearch:
         retriever = EntityBasedSearch(graph_store, vector_store)
         assert retriever._single_entity_based_graph_search('e1', QueryBundle('q')) == ['s1']
 
+    def test_single_entity_based_graph_search_labels_every_node(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        EntityBasedSearch(graph_store, vector_store)._single_entity_based_graph_search('e1', QueryBundle('q'))
+        cypher, parameters = graph_store.execute_query.call_args.args
+        expected = (
+            'MATCH (:`__Entity__`{entityId:$startId})\n'
+            '            -[:`__SUBJECT__`]->(:`__Fact__`)\n'
+            '            -[:`__SUPPORTS__`]->(:`__Statement__`)\n'
+            '            -[:`__PREVIOUS__`*0..1]-(l:`__Statement__`)'
+        )
+        assert expected in cypher
+        assert parameters['startId'] == 'e1'
+        _assert_tenant_labels(cypher, '__Entity__', '__Fact__', '__Statement__')
+
     def test_multiple_entity_based_graph_search_returns_statement_ids(self):
         graph_store, vector_store = _stores()
         graph_store.execute_query.return_value = [{'l': 's2'}, {'l': 's3'}]
         retriever = EntityBasedSearch(graph_store, vector_store)
         result = retriever._multiple_entity_based_graph_search('e1', ['e2'], QueryBundle('q'))
         assert result == ['s2', 's3']
+
+    def test_multiple_entity_based_graph_search_anchors_on_collected_entities(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        EntityBasedSearch(graph_store, vector_store)._multiple_entity_based_graph_search('e1', ['e2'], QueryBundle('q'))
+        cypher, _ = graph_store.execute_query.call_args.args
+        assert 'WITH COLLECT(DISTINCT n) AS entities\n        UNWIND entities AS s\n' in cypher
+        assert 'MATCH (s:`__Entity__`)-[:`__SUBJECT__`]->(f:`__Fact__`)<-[:`__OBJECT__`]-(o:`__Entity__`)' in cypher
+        assert 'WHERE o in entities' in cypher
+        assert 's in entities' not in cypher
+        assert '(f)-[:`__SUPPORTS__`]->(:`__Statement__`)-[:`__PREVIOUS__`*0..1]-(l:`__Statement__`)' in cypher
+        assert 'RETURN DISTINCT' in cypher and 'LIMIT $statementLimit' in cypher
+        assert ' ()' not in cypher and '(s)' not in cypher and '(o)' not in cypher
+        _assert_tenant_labels(cypher, '__Entity__', '__Fact__', '__Statement__')
+
+    def test_multiple_entity_based_graph_search_binds_ids_as_parameters(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        retriever = EntityBasedSearch(graph_store, vector_store)
+        retriever._multiple_entity_based_graph_search('start-1', ['end-1', 'end-2'], QueryBundle('q'))
+        cypher, parameters = graph_store.execute_query.call_args.args
+        assert parameters['startId'] == 'start-1'
+        assert parameters['endIds'] == ['end-1', 'end-2']
+        assert '$startId' in cypher and '$endIds' in cypher
+        assert 'start-1' not in cypher and 'end-1' not in cypher
 
     def test_do_graph_search_runs_both_single_and_multi(self):
         graph_store, vector_store = _stores()
@@ -153,6 +211,44 @@ class TestEntityNetworkSearch:
         assert '(c:`__Chunk__`)' in cypher
         assert 'WITH c, collect(DISTINCT l.statementId)[..$statementLimit]' in cypher
         assert 'RETURN c.chunkId AS nodeId, l' in cypher
+
+    def test_graph_search_topic_labels_every_node_and_starts_at_the_topic(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        EntityNetworkSearch(graph_store, vector_store)._graph_search(['t1'])
+        cypher, _ = graph_store.execute_query.call_args.args
+        assert 'MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)' in cypher
+        assert _unlabeled_nodes(cypher) == []
+        assert 'WHERE t.topicId IN $nodeIds' in cypher
+        _assert_tenant_labels(cypher, '__Topic__', '__Statement__')
+
+    def test_graph_search_chunk_labels_every_node_and_starts_at_the_chunk(self):
+        graph_store, vector_store = _stores(use_chunk_index=True)
+        graph_store.execute_query.return_value = []
+        EntityNetworkSearch(graph_store, vector_store)._graph_search(['c1'])
+        cypher, _ = graph_store.execute_query.call_args.args
+        assert 'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)' in cypher
+        assert _unlabeled_nodes(cypher) == []
+        assert 'WHERE c.chunkId IN $nodeIds' in cypher
+        _assert_tenant_labels(cypher, '__Chunk__', '__Topic__', '__Statement__')
+
+    def test_graph_search_per_node_fallback_text(self):
+        graph_store, vector_store = _stores()
+        not_implemented = GraphQueryError('not implemented')
+        not_implemented.__cause__ = NotImplementedError()
+
+        def execute_query(query, parameters, operation):
+            if operation == GraphQueryOperation.SEARCH_BY_TOPICS:
+                raise not_implemented
+            return [{'l': 's1'}]
+
+        graph_store.execute_query.side_effect = execute_query
+        retriever = EntityNetworkSearch(graph_store, vector_store)
+        assert retriever._graph_search(['t1']) == ['s1']
+        single = graph_store.execute_query.call_args_list[1].args[0]
+        assert 'MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)' in single
+        assert 'WHERE t.topicId = $nodeId' in single
+        assert graph_store.execute_query.call_args_list[1].kwargs['operation'] == GraphQueryOperation.SEARCH_BY_TOPIC
 
     def test_graph_search_skips_query_without_node_ids(self):
         graph_store, vector_store = _stores()
