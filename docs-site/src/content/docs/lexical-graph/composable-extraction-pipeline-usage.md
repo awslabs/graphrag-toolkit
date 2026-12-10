@@ -33,7 +33,7 @@ config = ExtractionConfig.from_stages(
 )
 ```
 
-When `stages` is provided, the pipeline builder validates that each stage's required inputs are satisfied by prior stages' outputs. If not, it raises a `ValueError` as each stage is added — no silent failures at runtime.
+`PipelineBuilder.add()` checks that each stage's required inputs are produced by an earlier stage and raises a `ValueError` if not. With `from_stages()`, that check runs when `LexicalGraphIndex` builds the pipeline, before any extraction.
 
 ## Available Stages
 
@@ -57,7 +57,14 @@ When `stages` is provided, the pipeline builder validates that each stage's requ
 
 | Stage | Description | Requires |
 |-------|-------------|----------|
-| `SchemaFilterStage(schema)` | Filters entities/relationships against a schema | topics |
+| `SchemaFilterStage(schema)` | Filters entities and facts against a schema | topics |
+
+### Custom and Fallback
+
+| Stage | Description | Requires |
+|-------|-------------|----------|
+| `CustomExtractionStage(extractor_fn, input_keys=[...], output_keys=[...])` | Runs your own per-node function | whatever you declare |
+| `FallbackExtractionStage(chain=[...])` | Retries nodes a stage failed with the next stage in the chain | the first stage's inputs |
 
 ## Defining a Schema
 
@@ -82,7 +89,7 @@ schema = ExtractionSchema(
         ),
     },
     relationship_types=['WORKS_FOR', 'FOUNDED', 'ACQUIRED'],
-    strict=True,  # When True, SchemaFilterStage removes non-matching entities/relationships
+    strict=True,  # When True, SchemaFilterStage removes out-of-schema entities and facts
 )
 ```
 
@@ -98,6 +105,8 @@ config = ExtractionConfig.from_stages(
 )
 ```
 
+With `strict=True`, the filter keeps an entity only if its type, or one of the type's aliases, is in the schema, and rewrites aliases to the type name. A fact with an object is kept when its subject and object types are in the schema and, if `relationship_types` is set, its predicate is listed. An attribute fact (subject and value, no object) is kept when its subject type is in the schema.
+
 When `strict=False` (the default), the filter stage passes everything through unchanged — useful for soft constraints where you want the schema for prompt guidance but not hard filtering.
 
 When `schema` is provided to `ExtractionConfig.from_stages()`, it is automatically injected into the `LLMTopicExtractionStage` and `BatchTopicExtractionStage` prompts — guiding the LLM to focus on your entity types and relationships during extraction, not just during filtering.
@@ -112,7 +121,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract import TopicExtractor
 extractor = TopicExtractor(output_format='json')
 ```
 
-When `output_format='json'`, the extractor tries JSON parsing first and falls back to the legacy text parser if JSON parsing fails.
+When `output_format='json'`, the extractor tries JSON parsing first and falls back to the legacy text parser if JSON parsing fails. No stage exposes `output_format` yet, so this applies only to a `TopicExtractor` you construct yourself.
 
 ## Using Local Proposition Extraction
 
@@ -166,7 +175,22 @@ config = ExtractionConfig.from_stages(
 
 ## Writing Custom Stages
 
-Implement the `ExtractionStage` ABC:
+For per-node logic, wrap a function in `CustomExtractionStage`. It returns a dict of metadata to add to the node; an exception marks only that node as failed:
+
+```python
+from graphrag_toolkit.lexical_graph.indexing.extract import CustomExtractionStage
+
+def tag_language(node):
+    return {'language': 'en'}
+
+stage = CustomExtractionStage(extractor_fn=tag_language, output_keys=['language'])
+```
+
+Use a module-level function. Extraction runs in worker processes when `extraction_num_workers` is above 1, and a lambda or closure cannot be sent to them, so the run raises a `TypeError` instead.
+
+Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage is tagged quarantined and adds nothing to the graph.
+
+For full control, implement the `ExtractionStage` ABC:
 
 ```python
 from typing import List
@@ -200,3 +224,5 @@ The `PipelineBuilder` validates that `input_keys()` are available (from initial 
 ## Backward Compatibility
 
 When `ExtractionConfig.from_stages()` is not used, the existing default pipeline (LLM propositions → topic extraction) is used unchanged. All existing code continues to work without modification.
+
+The stages path does not apply `ExtractionConfig` settings such as `ontology`, `preferred_entity_classifications`, the prompt templates or `extraction_llm`. A config that sets them alongside stages raises a `ValueError`; configure those on the stage instances instead.
