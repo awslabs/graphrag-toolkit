@@ -404,6 +404,26 @@ class LexicalGraphIndex():
         # Backend bootstrap (for example index creation) is part of object lifecycle; fail fast if unavailable.
         self.graph_store.init()
 
+    @staticmethod
+    def _settings_ignored_by_stages(extraction:ExtractionConfig) -> List[str]:
+        """Names of extraction settings a user set that the custom stages path does not apply."""
+        ignored = []
+        if extraction.preferred_entity_classifications_provided and extraction.preferred_entity_classifications:
+            ignored.append('preferred_entity_classifications')
+        if extraction.preferred_topics:
+            ignored.append('preferred_topics')
+        if extraction.infer_entity_classifications:
+            ignored.append('infer_entity_classifications')
+        if not extraction.enable_proposition_extraction:
+            ignored.append('enable_proposition_extraction')
+        if extraction.extract_propositions_prompt_template is not None:
+            ignored.append('extract_propositions_prompt_template')
+        if extraction.extract_topics_prompt_template is not None:
+            ignored.append('extract_topics_prompt_template')
+        if extraction.extraction_llm is not None:
+            ignored.append('extraction_llm')
+        return ignored
+
     def _configure_extraction_pipeline(self, config: IndexingConfig):
         """
         Configures and initializes the extraction pipeline based on the given configuration settings. This method
@@ -449,6 +469,12 @@ class LexicalGraphIndex():
                 raise ValueError(
                     'An ontology cannot be combined with custom extraction stages: the stages '
                     'path does not apply it. Remove the ontology, or remove the stages to use it.'
+                )
+            ignored = LexicalGraphIndex._settings_ignored_by_stages(config.extraction)
+            if ignored:
+                raise ValueError(
+                    f'Custom extraction stages do not apply {", ".join(ignored)}. Configure '
+                    'these on the stage instances instead, or remove the stages to use them.'
                 )
             schema = config.extraction.schema
             builder = PipelineBuilder()

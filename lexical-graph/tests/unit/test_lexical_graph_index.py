@@ -187,6 +187,34 @@ class TestCustomPipelineIntegration:
 
         assert batch_stage._schema is schema
 
+    @pytest.mark.parametrize('setting, value', [
+        ('preferred_entity_classifications', ['Company']),
+        ('preferred_topics', ['Hiring']),
+        ('infer_entity_classifications', True),
+        ('enable_proposition_extraction', False),
+        ('extract_propositions_prompt_template', 'propositions {text}'),
+        ('extract_topics_prompt_template', 'topics {text}'),
+        ('extraction_llm', 'anthropic.claude-test'),
+    ])
+    def test_from_stages_refuses_settings_the_stages_ignore(self, setting, value):
+        """A config with custom stages must refuse an extraction setting the stages path would ignore."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        with patch('graphrag_toolkit.lexical_graph.lexical_graph_index.GraphRAGConfig.to_llm', return_value=Mock()):
+            extraction_config = ExtractionConfig(**{setting: value})
+        extraction_config.stages = [LLMPropositionStage(), LLMTopicExtractionStage()]
+
+        with pytest.raises(ValueError, match=setting):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+    def test_from_stages_defaults_are_accepted(self):
+        """ExtractionConfig.from_stages must not trip the ignored-settings check."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig.from_stages(stages=[LLMPropositionStage(), LLMTopicExtractionStage()])
+        with patch('graphrag_toolkit.lexical_graph.lexical_graph_index.PipelineBuilder'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
     def test_from_stages_refuses_an_ontology(self, company_ontology):
         """A config with custom stages must refuse an ontology rather than drop it."""
         from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
