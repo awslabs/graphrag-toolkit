@@ -29,6 +29,10 @@ class ExtractionStage(ABC):
         """Return the LlamaIndex TransformComponent for this stage."""
         ...
 
+    def with_schema(self, schema) -> None:
+        """Give the stage the pipeline's ExtractionSchema. Stages that do not use a schema ignore it."""
+        return None
+
     @property
     def stage_type(self) -> str:
         """Stage type identifier: 'local', 'llm', 'filter', or 'transform'."""

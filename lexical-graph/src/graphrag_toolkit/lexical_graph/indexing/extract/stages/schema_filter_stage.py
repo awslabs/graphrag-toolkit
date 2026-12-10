@@ -27,12 +27,31 @@ class SchemaFilter(TransformComponent):
         if not self.extraction_schema.strict:
             return nodes
 
-        allowed_entity_types = {n.lower() for n in self.extraction_schema.entity_type_names()}
-        for config in self.extraction_schema.entity_types.values():
+        canonical_types = {}
+        for name, config in self.extraction_schema.entity_types.items():
+            canonical_types[name.lower()] = name
             for alias in config.aliases:
-                allowed_entity_types.add(alias.lower())
+                canonical_types[alias.lower()] = name
 
         allowed_relationships = {r.upper() for r in self.extraction_schema.relationship_types} if self.extraction_schema.relationship_types else None
+
+        def conforms(entity) -> bool:
+            """Rewrite an alias to its schema name; False if the type is not in the schema."""
+            canonical = canonical_types.get((entity.classification or '').lower())
+            if canonical is None:
+                return False
+            entity.classification = canonical
+            return True
+
+        def keep_fact(fact) -> bool:
+            if allowed_relationships and fact.predicate.value.upper() not in allowed_relationships:
+                return False
+            if canonical_types:
+                if not conforms(fact.subject):
+                    return False
+                if fact.object is not None and not conforms(fact.object):
+                    return False
+            return True
 
         for node in nodes:
             topics_data = node.metadata.get(TOPICS_KEY)
@@ -41,17 +60,10 @@ class SchemaFilter(TransformComponent):
 
             tc = TopicCollection(**topics_data)
             for topic in tc.topics:
-                if allowed_entity_types:
-                    topic.entities = [
-                        e for e in topic.entities
-                        if e.classification and e.classification.lower() in allowed_entity_types
-                    ]
-                if allowed_relationships:
-                    for stmt in topic.statements:
-                        stmt.facts = [
-                            f for f in stmt.facts
-                            if f.predicate.value.upper() in allowed_relationships
-                        ]
+                if canonical_types:
+                    topic.entities = [e for e in topic.entities if conforms(e)]
+                for stmt in topic.statements:
+                    stmt.facts = [f for f in stmt.facts if keep_fact(f)]
 
             node.metadata[TOPICS_KEY] = tc.model_dump()
 

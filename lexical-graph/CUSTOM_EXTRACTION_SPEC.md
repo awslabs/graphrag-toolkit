@@ -189,7 +189,7 @@ contract tests (incl. an intentionally failing extractor)" (task 1.2).
   - As first committed, `FallbackExtractionTransform` only caught failures
     from stages using its own `EXTRACTION_STATUS_KEY` convention — i.e. only
     `CustomExtractionStage`. Chaining in any shipped built-in stage
-    (`NERExtractionStage`, `LLMTopicExtractionStage`, ...), which raises
+    (`LLMTopicExtractionStage`, `SchemaFilterStage`, ...), which raises
     outright and has no opinion about that convention, still crashed the
     whole batch. Fixed test-first in
     `TestFallbackExtractionStageIsolatesBuiltinStyleStages`

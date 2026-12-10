@@ -192,7 +192,7 @@ class TestFallbackExtractionStageComposesWithPipelineBuilder:
 
 class RaisingTransform:
     """A plain TransformComponent-shaped callable that raises like a
-    built-in stage (e.g. NERTransform) does — it has no opinion about
+    built-in stage (e.g. TopicExtractor) does — it has no opinion about
     EXTRACTION_STATUS_KEY and does not catch anything itself."""
 
     def __init__(self, bad_texts, tag):
@@ -212,7 +212,7 @@ class RaisingTransform:
 
 class RaisingStage(ExtractionStage):
     """Wraps RaisingTransform as an ExtractionStage, the way a built-in
-    stage (NERExtractionStage, LLMTopicExtractionStage, ...) wraps its own
+    stage (LLMTopicExtractionStage, SchemaFilterStage, ...) wraps its own
     TransformComponent: no per-node try/except of its own."""
 
     def __init__(self, bad_texts, tag):

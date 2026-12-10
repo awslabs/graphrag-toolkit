@@ -25,7 +25,6 @@ class ExtractionSchema:
 
     When provided to the extraction pipeline, the schema:
     - Feeds entity type names into the extraction prompt as preferred classifications
-    - Configures NER stage labels (when using NERExtractionStage)
     - Filters non-matching entities/relationships when strict=True
 
     Attributes:

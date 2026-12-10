@@ -196,3 +196,61 @@ class TestSchemaFilter:
         result = sf([node])
         tc = TopicCollection(**result[0].metadata[TOPICS_KEY])
         assert len(tc.topics[0].statements[0].facts) == 1
+
+
+def facts_after_filter(schema, facts):
+    node = make_topic_node(make_topics_with_entities([], facts=facts))
+    SchemaFilter(extraction_schema=schema)([node])
+    tc = TopicCollection(**node.metadata[TOPICS_KEY])
+    return tc.topics[0].statements[0].facts
+
+
+def fact(subject, predicate, obj=None, complement=None):
+    return Fact(
+        subject=Entity(value=subject[0], classification=subject[1]),
+        predicate=Relation(value=predicate),
+        object=Entity(value=obj[0], classification=obj[1]) if obj else None,
+        complement=complement,
+    )
+
+
+class TestSchemaFilterFactEntityTypes:
+    """Strict mode must keep disallowed entity types out of facts, which are what reach the graph."""
+
+    PERSON_ONLY = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=True)
+
+    def test_a_fact_between_allowed_types_is_kept(self):
+        """A fact whose subject and object types are both allowed must be kept."""
+        kept = facts_after_filter(self.PERSON_ONLY, [fact(('Alice', 'Person'), 'KNOWS', ('Bob', 'Person'))])
+        assert [f.subject.value for f in kept] == ['Alice']
+
+    def test_a_fact_with_a_disallowed_subject_is_dropped(self):
+        """A fact whose subject type is not in the schema must be dropped."""
+        kept = facts_after_filter(self.PERSON_ONLY, [fact(('Acme', 'Company'), 'EMPLOYS', ('Alice', 'Person'))])
+        assert kept == []
+
+    def test_a_fact_with_a_disallowed_object_is_dropped(self):
+        """A fact whose object type is not in the schema must be dropped."""
+        kept = facts_after_filter(self.PERSON_ONLY, [fact(('Alice', 'Person'), 'WORKS_FOR', ('Acme', 'Company'))])
+        assert kept == []
+
+    def test_an_attribute_fact_is_judged_by_its_subject(self):
+        """A complement-only fact must be kept or dropped on its subject type alone."""
+        kept = facts_after_filter(self.PERSON_ONLY, [
+            fact(('Alice', 'Person'), 'AGE', complement='42'),
+            fact(('Acme', 'Company'), 'FOUNDED', complement='1999'),
+        ])
+        assert [f.subject.value for f in kept] == ['Alice']
+
+    def test_an_alias_is_rewritten_to_the_schema_name(self):
+        """An entity classified with an alias must carry the canonical type name afterwards."""
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig(aliases=['Human'])}, strict=True)
+        node = make_topic_node(make_topics_with_entities(
+            [Entity(value='Alice', classification='Human')],
+            facts=[fact(('Alice', 'Human'), 'KNOWS', ('Bob', 'human'))],
+        ))
+        SchemaFilter(extraction_schema=schema)([node])
+        topic = TopicCollection(**node.metadata[TOPICS_KEY]).topics[0]
+        kept = topic.statements[0].facts[0]
+        assert [e.classification for e in topic.entities] == ['Person']
+        assert (kept.subject.classification, kept.object.classification) == ('Person', 'Person')

@@ -28,8 +28,8 @@ class FallbackExtractionTransform(TransformComponent):
     that end up quarantined (R13 - "no partial graph", scoped per document).
 
     Per-node isolation is enforced here, not assumed from the wrapped
-    transform: most toolkit stages (NERExtractionStage,
-    LLMTopicExtractionStage, ...) raise outright on failure and have no
+    transform: most toolkit stages (LLMTopicExtractionStage,
+    SchemaFilterStage, ...) raise outright on failure and have no
     opinion about EXTRACTION_STATUS_KEY. A transform is first tried as one
     batch call, which is the efficient path when nothing fails; if that call
     raises, the same nodes are retried one at a time so the exception is
