@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import random
 import time
 import os
 import json
@@ -29,6 +30,13 @@ logger = logging.getLogger(__name__)
 
 BEDROCK_MIN_BATCH_SIZE = 100
 BEDROCK_MAX_BATCH_SIZE = 50000
+
+# How often a job creation refused for the batch job quota is tried again.
+# Matches the interval wait_for_job_completion polls at, since a slot frees
+# up only when a job finishes. Each wait is moved by up to the jitter either
+# way, so workers refused at the same moment don't all try again together.
+QUOTA_RETRY_INTERVAL_SECONDS = 60
+QUOTA_RETRY_JITTER_SECONDS = 10
 
 def get_file_size_mb(filepath):
     file_stats = stat(filepath)
@@ -328,6 +336,71 @@ def create_inference_inputs(llm:BedrockConverse, nodes: List[TextNode], prompts:
         json_outputs.append(json_structure)
     return json_outputs
 
+def _is_quota_exceeded(error: ClientError) -> bool:
+    return error.response.get('Error', {}).get('Code') == 'ServiceQuotaExceededException'
+
+def _create_job_when_quota_allows(bedrock_client: Any, batch_config: BatchConfig, job_args: dict) -> dict:
+    """
+    Create a Bedrock batch job, waiting for a job slot while the quota is full.
+
+    Bedrock refuses a create with ServiceQuotaExceededException while the
+    account's in-progress and submitted batch jobs for the model fill its
+    quota. botocore does not retry that error, and a slot frees up only when
+    a job finishes, so the create is tried again about once a minute until it
+    succeeds or batch_config.max_quota_wait_seconds passes. A refused create
+    makes no job, so trying again under the same job name is safe.
+
+    Only the create is retried here. The caller's wait for the job to finish
+    is outside this loop, so a retry can never submit a second job.
+    """
+    job_name = job_args['jobName']
+    model_id = job_args['modelId']
+    max_wait = batch_config.max_quota_wait_seconds
+
+    start = time.monotonic()
+    refusals = 0
+
+    while True:
+        try:
+            response = bedrock_client.create_model_invocation_job(**job_args)
+        except ClientError as e:
+            if not _is_quota_exceeded(e):
+                raise
+            refusals += 1
+            waited = time.monotonic() - start
+            remaining = max_wait - waited
+            if remaining <= 0:
+                message = (
+                    f'Bedrock refused to create batch job {job_name}: the quota on in-progress and '
+                    f'submitted batch inference jobs for {model_id} ("Sum of in-progress and submitted '
+                    f'batch inference jobs" in Service Quotas) is full, and no job slot freed up in '
+                    f'{int(waited)} seconds [max_quota_wait_seconds: {max_wait}]. Lower '
+                    f'GraphRAGConfig.extraction_num_workers or BatchConfig.max_num_concurrent_batches '
+                    f'so fewer batch jobs run at once, raise the quota, or raise '
+                    f'BatchConfig.max_quota_wait_seconds - {e!s}'
+                )
+                logger.error(message)
+                raise BatchJobError(message) from e
+            delay = min(
+                QUOTA_RETRY_INTERVAL_SECONDS
+                + random.uniform(-QUOTA_RETRY_JITTER_SECONDS, QUOTA_RETRY_JITTER_SECONDS),
+                remaining
+            )
+            logger.warning(
+                f'Batch job quota for {model_id} is full, waiting {int(delay)} seconds for a job slot '
+                f'to create {job_name} [time left: {int(remaining)} seconds of max_quota_wait_seconds: '
+                f'{max_wait}, refusals: {refusals}] - {e!s}'
+            )
+            time.sleep(delay)
+            continue
+
+        if refusals:
+            logger.info(
+                f'Created batch job {job_name} after waiting {int(time.monotonic() - start)} '
+                f'seconds for a job slot [refusals: {refusals}]'
+            )
+        return response
+
 def create_and_run_batch_job(job_name_prefix:str,
                              bedrock_client: Any, 
                              timestamp:str, 
@@ -364,28 +437,20 @@ def create_and_run_batch_job(job_name_prefix:str,
 
         start = time.time()
 
-        
-        response = None
+        job_args = {
+            'roleArn': batch_config.role_arn,
+            'modelId': model_id,
+            'jobName': job_name,
+            'inputDataConfig': input_data_config,
+            'outputDataConfig': output_data_config,
+        }
         if batch_config.subnet_ids and batch_config.security_group_ids:
-            response = bedrock_client.create_model_invocation_job(
-                roleArn=batch_config.role_arn,
-                modelId=model_id,
-                jobName=job_name,
-                inputDataConfig=input_data_config,
-                outputDataConfig=output_data_config,
-                vpcConfig={
-                    'subnetIds': batch_config.subnet_ids,
-                    'securityGroupIds': batch_config.security_group_ids
-                }
-            )
-        else:
-            response = bedrock_client.create_model_invocation_job(
-                roleArn=batch_config.role_arn,
-                modelId=model_id,
-                jobName=job_name,
-                inputDataConfig=input_data_config,
-                outputDataConfig=output_data_config
-            )
+            job_args['vpcConfig'] = {
+                'subnetIds': batch_config.subnet_ids,
+                'securityGroupIds': batch_config.security_group_ids
+            }
+
+        response = _create_job_when_quota_allows(bedrock_client, batch_config, job_args)
 
         job_arn = response.get('jobArn')
 
