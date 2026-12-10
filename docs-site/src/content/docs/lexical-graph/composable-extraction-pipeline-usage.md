@@ -186,7 +186,7 @@ def tag_language(node):
 stage = CustomExtractionStage(extractor_fn=tag_language, output_keys=['language'])
 ```
 
-Use a module-level function. Extraction runs in worker processes when `extraction_num_workers` is above 1, and a lambda or closure cannot be sent to them, so the run raises a `TypeError` instead.
+Define the function in an importable module, not in a notebook cell or as a lambda or closure. Extraction runs in worker processes when `extraction_num_workers` is above 1, and those processes can only load a function they can import. Otherwise set `GraphRAGConfig.extraction_num_workers = 1`.
 
 Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage is tagged quarantined and adds nothing to the graph.
 
