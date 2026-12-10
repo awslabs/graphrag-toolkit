@@ -21,10 +21,43 @@ QUERY_STOPWORDS = frozenset(
     'on or that the their this to was were what when where which who whom whose why with'.split())
 
 
+def _leading_marks(text: str) -> int:
+    """How many of text's leading characters are combining marks."""
+    index = 0
+    while index < len(text) and unicodedata.category(text[index]).startswith('M'):
+        index += 1
+    return index
+
+
 def tokenize(text: str) -> List[str]:
     """Lowercased runs of letters or digits: 'award received (1990)' -> ['award', 'received', '1990'].
-    NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one."""
-    return _TOKEN.findall(unicodedata.normalize('NFC', text.casefold()))
+    NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one.
+
+    A combining mark stays inside the word it sits in. NFC composes a Latin accent but not,
+    say, a Devanagari vowel sign, which is a code point of its own: read as a word break it
+    would make 'का' and 'कि' the same term, 'क', and leave 'हिन्दी' as bare consonants. So a
+    run of letters that only marks separate from the run before continues that word, and a
+    mark run before a real separator ends the word it belongs to."""
+    folded = unicodedata.normalize('NFC', text.casefold())
+    if folded.isascii():  # no marks to join, and the common case by far
+        return _TOKEN.findall(folded)
+    tokens: List[str] = []
+    previous_end = 0
+    for match in _TOKEN.finditer(folded):
+        start, end = match.span()
+        gap = folded[previous_end:start]
+        marks = _leading_marks(gap)
+        if tokens and marks == len(gap):
+            tokens[-1] += gap + folded[start:end]  # marks only: the word continues
+        else:
+            if tokens and marks:
+                tokens[-1] += gap[:marks]  # the word ends after its marks
+            tokens.append(folded[start:end])
+        previous_end = end
+    if tokens:
+        tail = folded[previous_end:]
+        tokens[-1] += tail[: _leading_marks(tail)]
+    return tokens
 
 
 class BM25Index:
