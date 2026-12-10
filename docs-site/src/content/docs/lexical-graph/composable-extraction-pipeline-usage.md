@@ -53,13 +53,6 @@ When `stages` is provided, the pipeline builder validates that each stage's requ
 | `LLMTopicExtractionStage(use_propositions=False)` | Extracts directly from source text | — |
 | `BatchTopicExtractionStage(batch_config)` | Batch topic extraction via Bedrock | `BatchConfig` |
 
-### NER (Named Entity Recognition)
-
-| Stage | Description | Requires |
-|-------|-------------|----------|
-| `NERExtractionStage(entity_labels=[...])` | CPU-based NER using GLiNER | `pip install gliner` |
-| `EntityMergeStage()` | Merges NER entities into LLM-extracted topics | NER output + topics |
-
 ### Filtering
 
 | Stage | Description | Requires |
@@ -107,42 +100,7 @@ config = ExtractionConfig.from_stages(
 
 When `strict=False` (the default), the filter stage passes everything through unchanged — useful for soft constraints where you want the schema for prompt guidance but not hard filtering.
 
-When `schema` is provided to `ExtractionConfig.from_stages()`, it is automatically injected into the `LLMTopicExtractionStage` prompt — guiding the LLM to focus on your entity types and relationships during extraction, not just during filtering.
-
-## Combining NER with LLM Extraction
-
-Augment LLM extraction with GLiNER-based NER to catch entities the LLM might miss:
-
-```python
-from graphrag_toolkit.lexical_graph.indexing.extract import (
-    LLMPropositionStage,
-    LLMTopicExtractionStage,
-    NERExtractionStage,
-    EntityMergeStage,
-)
-
-config = ExtractionConfig.from_stages(
-    stages=[
-        LLMPropositionStage(),
-        NERExtractionStage(
-            entity_labels=['Person', 'Organization', 'Location'],
-            threshold=0.5,
-        ),
-        LLMTopicExtractionStage(),
-        EntityMergeStage(fuzzy_threshold=0.85),  # Merges NER entities, fuzzy dedup
-    ]
-)
-```
-
-`EntityMergeStage` performs case-insensitive deduplication — if the LLM already extracted "John" and NER also found "john", it won't be added twice.
-
-For fuzzy deduplication (e.g., "DataBridge" ≈ "DataBridge AI"), set a similarity threshold:
-
-```python
-EntityMergeStage(fuzzy_threshold=0.85)  # 0-1, higher = stricter matching
-```
-
-With `fuzzy_threshold=None` (default), only exact case-insensitive matches are deduplicated.
+When `schema` is provided to `ExtractionConfig.from_stages()`, it is automatically injected into the `LLMTopicExtractionStage` and `BatchTopicExtractionStage` prompts — guiding the LLM to focus on your entity types and relationships during extraction, not just during filtering.
 
 ## Using JSON Output for Topic Extraction
 
@@ -174,15 +132,13 @@ config = ExtractionConfig.from_stages(
 )
 ```
 
-## Full Example: Schema-Constrained Pipeline with NER
+## Full Example: Schema-Constrained Pipeline
 
 ```python
 from graphrag_toolkit.lexical_graph.lexical_graph_index import ExtractionConfig
 from graphrag_toolkit.lexical_graph.indexing.extract import (
     LLMPropositionStage,
     LLMTopicExtractionStage,
-    NERExtractionStage,
-    EntityMergeStage,
     SchemaFilterStage,
     ExtractionSchema,
     EntityTypeConfig,
@@ -201,9 +157,7 @@ schema = ExtractionSchema(
 config = ExtractionConfig.from_stages(
     stages=[
         LLMPropositionStage(),
-        NERExtractionStage(entity_labels=['Person', 'Organization', 'Technology']),
         LLMTopicExtractionStage(),
-        EntityMergeStage(fuzzy_threshold=0.85),
         SchemaFilterStage(schema),
     ],
     schema=schema,
