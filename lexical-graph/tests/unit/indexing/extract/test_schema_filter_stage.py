@@ -254,3 +254,17 @@ class TestSchemaFilterFactEntityTypes:
         kept = topic.statements[0].facts[0]
         assert [e.classification for e in topic.entities] == ['Person']
         assert (kept.subject.classification, kept.object.classification) == ('Person', 'Person')
+
+    def test_relationship_types_do_not_gate_attribute_facts(self):
+        """An attribute fact must not be dropped for a predicate missing from relationship_types."""
+        schema = ExtractionSchema(
+            entity_types={'Person': EntityTypeConfig()},
+            relationship_types=['KNOWS'],
+            strict=True,
+        )
+        kept = facts_after_filter(schema, [
+            fact(('Alice', 'Person'), 'AGE', complement='42'),
+            fact(('Alice', 'Person'), 'LIKES', ('Bob', 'Person')),
+            fact(('Alice', 'Person'), 'KNOWS', ('Bob', 'Person')),
+        ])
+        assert [f.predicate.value for f in kept] == ['AGE', 'KNOWS']
