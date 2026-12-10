@@ -467,23 +467,35 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch] Split nodes into batches [num_batches: {len(node_file_path_batches)}, sizes: {[len(b) for b in node_file_path_batches]}]')
 
             # 2 - Process batches concurrently
-            with ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
+            futures = []
+            try:
+                with ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
 
-                try:
-                    futures = [
-                        executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
-                        for batch_index, node_batch in enumerate(node_file_path_batches)
-                    ]
+                    try:
+                        futures = [
+                            executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
+                            for batch_index, node_batch in enumerate(node_file_path_batches)
+                        ]
 
-                    # Raises the first failure as it happens, not in submission order.
-                    for future in as_completed(futures):
-                        future.result()
+                        # Raises the first failure as it happens, not in submission order.
+                        for future in as_completed(futures):
+                            future.result()
 
-                    results_generators.extend(future.result() for future in futures)
-                except BaseException:
-                    # Leaving the with block waits for every queued batch unless it is cancelled.
-                    executor.shutdown(wait=False, cancel_futures=True)
+                        results_generators.extend(future.result() for future in futures)
+                    except BaseException:
+                        # Leaving the with block waits for every queued batch unless it is cancelled.
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        raise
+            except BatchJobError as e:
+                if self.manifest_store is not None:
                     raise
+                # The with block has waited for the running batches, so every future is settled.
+                completed = sum(1 for f in futures if not f.cancelled() and f.exception() is None)
+                raise BatchJobError(
+                    f'{e} {completed} of {len(futures)} batches in this worker completed, and other '
+                    f'workers may have completed more. Their output was not recorded, so a restart '
+                    f'cannot reuse it. Pass run_id and run_plan_store to make a run restartable.'
+                ) from e
 
         final_node_file_paths = []
 

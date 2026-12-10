@@ -27,6 +27,8 @@ title: Configuring Batch Extraction
 
 ### Overview
 
+A batch extraction run is restartable only if it has a `run_id`. Without one, the toolkit doesn't record the Bedrock batch jobs it submits. If a batch fails, the run fails, and jobs that already completed are paid for but can't be reused. See [Restarting an interrupted extraction](/graphrag-toolkit/lexical-graph/indexing/#restarting-an-interrupted-extraction).
+
 ### BatchConfig parameters
 
 The `BatchConfig` object manages the configuration settings for Amazon Bedrock batch inference jobs. Here's a detailed explanation of each parameter:
