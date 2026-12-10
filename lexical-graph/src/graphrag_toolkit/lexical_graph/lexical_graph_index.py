@@ -464,7 +464,7 @@ class LexicalGraphIndex():
                 components.append(c)
 
         # If custom stages are provided, use PipelineBuilder
-        if config.extraction.stages:
+        if config.extraction.stages is not None:
             if config.extraction.ontology is not None:
                 raise ValueError(
                     'An ontology cannot be combined with custom extraction stages: the stages '

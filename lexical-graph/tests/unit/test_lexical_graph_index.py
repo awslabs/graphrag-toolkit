@@ -207,6 +207,14 @@ class TestCustomPipelineIntegration:
         with pytest.raises(ValueError, match=setting):
             LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
 
+    def test_from_stages_with_no_stages_is_refused(self):
+        """An empty stage list must be refused rather than fall back to the default pipeline."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig.from_stages(stages=[])
+        with pytest.raises(ValueError, match='no stages'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
     def test_from_stages_defaults_are_accepted(self):
         """ExtractionConfig.from_stages must not trip the ignored-settings check."""
         from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
