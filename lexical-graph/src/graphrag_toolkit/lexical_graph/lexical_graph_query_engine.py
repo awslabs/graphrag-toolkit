@@ -11,7 +11,7 @@ from typing import Optional, List, Type, Union
 
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.versioning import VersioningConfig, to_versioning_config
-from graphrag_toolkit.lexical_graph.tenant_id import TenantIdType, to_tenant_id
+from graphrag_toolkit.lexical_graph.tenant_id import TenantId, TenantIdType, to_tenant_id
 from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.utils import LLMCache, LLMCacheType
 from graphrag_toolkit.lexical_graph.retrieval.post_processors.bedrock_context_format import BedrockContextFormat
@@ -54,6 +54,10 @@ def _warn_on_unapplied_instance_settings(retrievers, tenant_id, filter_config):
 
     An instance is used as is. Advice only: never raises, never changes behavior. The store check compares
     the tenant of the wrappers only, not the database behind them: a guard rail, not proof of isolation.
+    Stores that are not wrapped count as the default tenant, so the check also runs for the default tenant.
+
+    Instances that are not traversal retrievers, such as an ExternalRetrieverAdapter, get no tenant check:
+    the toolkit cannot scope or version what they wrap, so each one must scope itself.
     """
     for entry in retrievers or []:
         wr = entry if isinstance(entry, WeightedTraversalBasedRetriever) else WeightedTraversalBasedRetriever(retriever=entry)
@@ -64,9 +68,10 @@ def _warn_on_unapplied_instance_settings(retrievers, tenant_id, filter_config):
         is_traversal = isinstance(instance, TraversalBasedBaseRetriever)
         reasons = []
         if is_traversal:
-            # the default tenant needs no wrapping: its graph wrapper does not rewrite queries
-            if not tenant_id.is_default_tenant() and not _is_scoped_to(instance, tenant_id):
-                reasons.append(f"it is not tenant-scoped for tenant '{tenant_id.value}'")
+            if not _is_scoped_to(instance, tenant_id):
+                reasons.append(f"it is not tenant-scoped for tenant '{tenant_id.value}'"
+                               if not tenant_id.is_default_tenant()
+                               else 'its stores are scoped to another tenant, not the default tenant')
             if instance.filter_config.source_filters != filter_config.source_filters:
                 reasons.append("its filter_config is not the engine's, so versioning and filters apply only after retrieval")
         if wr.weight != 1.0:
@@ -85,8 +90,13 @@ def _is_scoped_to(instance, tenant_id) -> bool:
     graph_store, vector_store = instance.graph_store, instance.vector_store
     if isinstance(vector_store, ReadOnlyVectorStore):
         vector_store = vector_store.inner
-    return (isinstance(graph_store, MultiTenantGraphStore) and graph_store.tenant_id == tenant_id
-            and isinstance(vector_store, MultiTenantVectorStore) and vector_store.tenant_id == tenant_id)
+    # stores without a wrapper read the default tenant
+    return (_wrapper_tenant(graph_store, MultiTenantGraphStore) == tenant_id
+            and _wrapper_tenant(vector_store, MultiTenantVectorStore) == tenant_id)
+
+
+def _wrapper_tenant(store, wrapper_type):
+    return store.tenant_id if isinstance(store, wrapper_type) else TenantId()
 
 
 class LexicalGraphQueryEngine(BaseQueryEngine):

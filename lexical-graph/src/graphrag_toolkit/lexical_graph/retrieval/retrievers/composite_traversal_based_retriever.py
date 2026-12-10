@@ -52,7 +52,10 @@ class WeightedTraversalBasedRetriever:
 
     Raises:
         TypeError: If `retriever_kwargs` is not a dict.
-        ValueError: If `weight` is not a finite number of 0 or more (0 returns no results).
+        ValueError: If `weight` is not a finite number of 0 or more (0 returns no results when
+            `max_search_results` is set; with `max_search_results=None` there is no cap, so a weight of 0
+            does not cap that retriever).
+        TypeError: If `retriever` is neither a class nor a `BaseRetriever` instance (for example a string).
         TypeError: If `retriever` is a class that is not a `TraversalBasedBaseRetriever` subclass
             (pass an instance wrapped in `ExternalRetrieverAdapter` instead).
         ValueError: If `retriever` is a class and `retriever_kwargs` sets a reserved key.
@@ -83,6 +86,12 @@ class WeightedTraversalBasedRetriever:
                     f"{_retriever_name(self.retriever)} instance: they apply only when a class is given"
                 )
             return
+
+        if not callable(self.retriever):
+            raise TypeError(
+                f"retriever must be a retriever class or a BaseRetriever instance (optionally wrapped in "
+                f"ExternalRetrieverAdapter), got {type(self.retriever).__name__} {self.retriever!r}"
+            )
 
         if isinstance(self.retriever, type) and not issubclass(self.retriever, TraversalBasedBaseRetriever):
             name = _retriever_name(self.retriever)
@@ -131,7 +140,9 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
         query_decomposition (QueryDecomposition): Mechanism for decomposing queries into subqueries.
         weighted_retrievers (List[WeightedTraversalBasedRetrieverType]): A list of retrievers with
             associated weights for weighted retrievals. An entry may be a traversal-based class or an
-            instance of any `BaseRetriever` (used as is; its nodes must hold SearchResult JSON).
+            instance of any `BaseRetriever` (used as is; its nodes must hold SearchResult JSON). The
+            toolkit does not tenant-scope or version an instance: wrap stores for the tenant before
+            passing a traversal instance, and an `ExternalRetrieverAdapter` must scope itself.
     """
     def __init__(self, 
                  graph_store:GraphStore, 

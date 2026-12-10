@@ -110,3 +110,12 @@ def test_retriever_kwargs_is_a_copy_of_the_callers_dict():
 def test_class_form_with_reserved_kwargs_raises_when_constructed():
     with pytest.raises(ValueError, match='must not set'):
         WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, retriever_kwargs={'graph_store': 1})
+
+
+@pytest.mark.parametrize('bad', ['ChunkBasedSearch', 5])
+def test_entry_that_is_not_a_retriever_raises_when_built(bad):
+    with pytest.raises(TypeError, match='retriever class or a BaseRetriever instance') as err:
+        WeightedTraversalBasedRetriever(retriever=bad)
+    assert type(bad).__name__ in str(err.value)
+    with pytest.raises(TypeError, match='ExternalRetrieverAdapter'):
+        _composite([bad])
