@@ -17,6 +17,11 @@ _EXPECTED = (
     '{"source": {"sourceId": "...", "metadata": {}, "versioning": {}}, '
     '"topics": [{"topic": "...", "topicId": "...", "statements": [{"statement": "..."}]}]}.'
 )
+_SOURCE_HINT = (
+    "A node's source must be an object ({\"sourceId\": ..., \"metadata\": {}, \"versioning\": {}}), not a string: "
+    'a string source is rejected in every composite. '
+    'Change the retriever to return a source object.'
+)
 # The adapter does not exist yet: reword this line when it is added
 _FIX_HINT = 'A retriever that returns plain text needs the ExternalRetrieverAdapter wrapper (planned; not available yet).'
 
@@ -41,7 +46,7 @@ def _error_lines(e: ValidationError) -> List[str]:
     return lines
 
 
-def _raise(retriever_name: str, index: int, lines: List[str], text, hint: bool = False):
+def _raise(retriever_name: str, index: int, lines: List[str], text, hint: bool = False, source_hint: bool = False):
     # Never chained (from None): the pydantic error text holds node values, with no size limit
     shown = '; '.join(lines[:MAX_ERRORS_SHOWN])
     more = f' (+{len(lines) - MAX_ERRORS_SHOWN} more)' if len(lines) > MAX_ERRORS_SHOWN else ''
@@ -54,6 +59,8 @@ def _raise(retriever_name: str, index: int, lines: List[str], text, hint: bool =
     ]
     if hint:
         message.append(_FIX_HINT)
+    if source_hint:
+        message.append(_SOURCE_HINT)
     if text:
         cut = '...' if len(text) > MAX_TEXT_SHOWN else ''
         message.append(f'node.text starts with: {text[:MAX_TEXT_SHOWN]!r}{cut}')
@@ -83,5 +90,5 @@ def validate_search_result_node(node, retriever_name: str, index: int,
         _raise(retriever_name, index, lines, text, hint=not_json)
     if require_source_object and isinstance(result.source, str):
         _raise(retriever_name, index,
-               ['source: expected an object with sourceId, metadata and versioning, got a string'], text)
+               ['source: expected an object with sourceId, metadata and versioning, got a string'], text, source_hint=True)
     return result
