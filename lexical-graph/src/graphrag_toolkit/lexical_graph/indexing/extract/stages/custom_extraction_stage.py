@@ -44,7 +44,7 @@ class CustomExtractionTransform(TransformComponent):
         except Exception as e:
             raise TypeError(
                 f'{self.name}: extractor_fn cannot be sent to extraction worker processes ({e}). '
-                'Use a module-level function, or set GraphRAGConfig.extraction_num_workers = 1.'
+                'Define it in an importable module (not a notebook cell or lambda), or set GraphRAGConfig.extraction_num_workers = 1.'
             ) from e
         return super().__getstate__()
 
