@@ -60,6 +60,7 @@ class ReadOnlyVectorStore(VectorStore):
                 system.
         """
         index = self.inner.get_index(index_name=index_name)
+        # Cached on the innermost store, so every read-only wrapper over it shares one copy and one client
         return self._derived_index(index, writeable=False)
     
     def all_indexes(self) -> List[VectorIndex]:

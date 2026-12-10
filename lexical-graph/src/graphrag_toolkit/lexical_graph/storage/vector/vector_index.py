@@ -92,10 +92,13 @@ class VectorIndex(BaseModel):
         Returns a shallow copy of this index with the given fields replaced.
 
         Fields that hold clients or connections (for example the embed model or a
-        Neptune client) are shared with the original, not copied. Lazily created
-        private clients are reset on the copy, so the copy builds its own and never
-        closes the original's. An `initialized` flag is reset too, because it records
-        setup done for the original's underlying index name.
+        Neptune client) are shared with the original, not copied. When the update
+        changes the underlying index name (a tenant copy), lazily created private
+        clients are reset on the copy, so the copy builds its own and never closes
+        the original's. An `initialized` flag is reset too, because it records setup
+        done for the original's underlying index name. When the name does not change
+        (a read-only copy), the private clients and the `initialized` flag are kept,
+        so the copy does not build a second client or repeat the setup.
 
         Args:
             **update: Field values to set on the copy, such as `tenant_id` or `writeable`.
@@ -103,9 +106,11 @@ class VectorIndex(BaseModel):
         Returns:
             VectorIndex: The copy. The original is not changed.
         """
-        if 'initialized' in type(self).model_fields:
-            update.setdefault('initialized', False)
         copy = self.model_copy(update=update)
+        if copy.underlying_index_name() == self.underlying_index_name():
+            return copy
+        if 'initialized' in type(self).model_fields:
+            copy.initialized = False
         if copy.__pydantic_private__ is not None:
             copy.__pydantic_private__ = {
                 name: attr.get_default()

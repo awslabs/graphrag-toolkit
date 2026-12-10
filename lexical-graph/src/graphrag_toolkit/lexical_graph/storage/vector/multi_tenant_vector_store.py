@@ -63,6 +63,7 @@ class MultiTenantVectorStore(VectorStore):
             A copy of the index with the tenant_id attribute set to the tenant ID.
         """
         index = self.inner.get_index(index_name=index_name)
+        # Cached on the innermost store, so every wrapper for this tenant shares one copy and one client
         return self._derived_index(index, tenant_id=self.tenant_id)
     
     def all_indexes(self) -> List[VectorIndex]:
