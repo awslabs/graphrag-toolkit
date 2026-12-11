@@ -729,6 +729,42 @@ class TestBatchesRunConcurrently:
         assert len(submitted) <= 3
         assert all(waits)
 
+    @staticmethod
+    def _one_fails_one_completes(both_submitted):
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            on_submitted = kwargs.get('on_submitted')
+            if on_submitted is not None:
+                on_submitted(f'arn:{batch_suffix}', kwargs['job_name'])
+            both_submitted.wait()
+            if batch_suffix.split('-')[0] == '0':
+                raise RuntimeError('job failed')
+
+        return submit
+
+    def test_a_failure_without_a_run_id_says_the_completed_jobs_are_lost(self, tmp_path):
+        """The error must count the completed batches and say a run_id would have kept them."""
+        both_submitted = threading.Barrier(2, timeout=5)
+
+        with pytest.raises(BatchJobError) as raised:
+            self._process(tmp_path, self._one_fails_one_completes(both_submitted))
+
+        message = str(raised.value)
+        assert 'job failed' in message
+        assert '1 of 2 batches in this worker completed' in message
+        assert 'run_id' in message
+
+    def test_a_failure_with_a_run_id_does_not_say_jobs_are_lost(self, tmp_path):
+        """A run that records its jobs must raise the batch error unchanged."""
+        store = Mock(run_id='run-1')
+        store.read.return_value = None
+        both_submitted = threading.Barrier(2, timeout=5)
+
+        with pytest.raises(BatchJobError) as raised:
+            self._process(tmp_path, self._one_fails_one_completes(both_submitted), store)
+
+        assert 'job failed' in str(raised.value)
+        assert 'run_id' not in str(raised.value)
+
     def test_every_failed_batch_is_logged(self, tmp_path, caplog):
         """The log must carry every batch's error, not only the one that is raised."""
         both_submitted = threading.Barrier(2, timeout=5)
