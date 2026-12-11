@@ -12,6 +12,7 @@ from .entity_network_search import EntityNetworkSearch
 from .topic_based_search import TopicBasedSearch
 from .traversal_based_base_retriever import TraversalBasedBaseRetriever
 from .composite_traversal_based_retriever import CompositeTraversalBasedRetriever, WeightedTraversalBasedRetriever, TraversalBasedRetrieverType, WeightedTraversalBasedRetrieverType
+from .external_retriever_adapter import ExternalRetrieverAdapter
 from .query_mode_retriever import QueryModeRetriever
 from .chunk_cosine_search import ChunkCosineSimilaritySearch
 from .semantic_chunk_beam_search import SemanticChunkBeamGraphSearch
