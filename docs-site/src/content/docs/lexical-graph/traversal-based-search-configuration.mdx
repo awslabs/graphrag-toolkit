@@ -17,6 +17,7 @@ title: Traversal-Based Search Configuration
     - [token_truncation_mode](#token_truncation_mode)
   - [Retriever selection](#retriever-selection)
     - [retrievers](#retrievers)
+    - [Retriever weight](#retriever-weight)
     - [When to use different retrievers](#when-to-use-different-retrievers)
   - [Reranking strategy](#reranking-strategy)
     - [reranker](#reranker)
@@ -60,7 +61,7 @@ When configuring search functionality, you can use the following parameters to c
 
 #####  `max_search_results`
 
-Defines the maximum number of search results to return. Each search result contains one or more statements that belong to the same topic (and source). If you set this to `None`, all matching search results will be returned. The default value is `10`.
+Defines the maximum number of search results to return. Each search result contains one or more statements that belong to the same topic (and source). If you set this to `None`, all matching search results will be returned. The default value is `5`.
 
 #####  `max_statements_per_topic`
 
@@ -139,6 +140,8 @@ Accepts an array of retriever class names. Choose from:
   - **`ChunkBasedSearch`** This retriever uses a vector similarity search to find information that is similar to the original query. The retriever first finds relevant chunks using vector similarity search. From these chunks, the retriever traverses topics, statements, and facts. Chunk-based search tends to return a narrowly-scoped set of results based on the statement and fact neighbourhoods of chunks that match the original query.
   - **`EntityBasedSearch`** This retriever uses as its starting points the entities in an entity network context. From these entities, the retriever traverses facts, statements and topics. Entity-based search tends to return a broadly-scoped set of results, based on the neighbourhoods of individual entities and the facts that connect entities.
   - **`EntityNetworkSearch`** This retriever uses textual transcriptions of an entity network context to drive vector searches for information that is dissimilar to the original query but nonetheless structurally relevant for creating an accurate and full response. These vector searches return chunks that are similar to 'something different from the question being asked'. From these chunks, the retriever traverses topics, statements, and facts to explore the structurally relevant space of dissimilar content.
+
+You can also add your own retrievers. See [Custom Retrievers](/graphrag-toolkit/lexical-graph/custom-retrievers/).
 	
 #### Example
 
@@ -151,6 +154,26 @@ query_engine = LexicalGraphQueryEngine.for_traversal_based_search(
     retrievers=[ChunkBasedSearch, EntityBasedSearch]
 )
 ```
+
+##### Retriever weight
+
+To give a retriever less (or more) room than the others, wrap its class in `WeightedTraversalBasedRetriever` and set a `weight`. The weight scales that retriever's `max_search_results`: it gets `ceil(max_search_results * weight)` search results. The default weight is `1.0`, which leaves `max_search_results` as it is. The weight must be a number of 0 or more. If `max_search_results` is `None` (no limit), the weight has nothing to scale, so a weight of 0 does not limit that retriever. A weight applies to a retriever class only. A retriever instance gets no weight.
+
+```python
+from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch, EntityNetworkSearch, WeightedTraversalBasedRetriever
+
+query_engine = LexicalGraphQueryEngine.for_traversal_based_search(
+    graph_store,
+    vector_store,
+    max_search_results=10,
+    retrievers=[
+        WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, weight=0.5),  # up to 5 results
+        EntityNetworkSearch                                                       # weight 1.0: up to 10 results
+    ]
+)
+```
+
+See [Custom Retrievers](/graphrag-toolkit/lexical-graph/custom-retrievers/) for `retriever_kwargs` and for adding your own retrievers.
 
 #### When to use different retrievers
 
