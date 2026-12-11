@@ -20,7 +20,7 @@ from graphrag_toolkit.lexical_graph.storage.vector import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.indexing.extract import BatchConfig
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler
 from graphrag_toolkit.lexical_graph.indexing import sink
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS
 from graphrag_toolkit.lexical_graph.indexing.extract import PREFERRED_VALUES_PROVIDER_TYPE, default_preferred_values
 from graphrag_toolkit.lexical_graph.indexing.extract import LLMPropositionExtractor, BatchLLMPropositionExtractorSync
 from graphrag_toolkit.lexical_graph.indexing.extract import TopicExtractor, BatchTopicExtractorSync
@@ -32,6 +32,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract import OntologyFilter
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import ExtractionStage
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.extract.pipeline_builder import PipelineBuilder
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.schema_filter_stage import SchemaFilterStage
 from graphrag_toolkit.lexical_graph.indexing.build import BuildPipeline
 from graphrag_toolkit.lexical_graph.indexing.build import VectorIndexing
 from graphrag_toolkit.lexical_graph.indexing.build import GraphConstruction
@@ -157,7 +158,9 @@ class ExtractionConfig():
 
         Args:
             stages: Ordered list of ExtractionStage instances defining the pipeline.
-            schema: Optional ExtractionSchema for type constraints and filtering.
+            schema: Optional ExtractionSchema for type constraints and filtering. With
+                `strict=True`, a SchemaFilterStage is added after the last stage unless
+                `stages` already has one.
 
         Returns:
             ExtractionConfig configured for custom pipeline execution.
@@ -405,6 +408,14 @@ class LexicalGraphIndex():
         self.graph_store.init()
 
     @staticmethod
+    def _has_schema_filter(stages:List[ExtractionStage]) -> bool:
+        """True if any stage, or a stage another stage runs, is a SchemaFilterStage."""
+        return any(
+            isinstance(s, SchemaFilterStage) or LexicalGraphIndex._has_schema_filter(s.inner_stages())
+            for s in stages
+        )
+
+    @staticmethod
     def _settings_ignored_by_stages(extraction:ExtractionConfig) -> List[str]:
         """Names of extraction settings a user set that the custom stages path does not apply."""
         ignored = []
@@ -482,10 +493,14 @@ class LexicalGraphIndex():
                 if schema:
                     stage.with_schema(schema)
                 builder.add(stage)
+            # A strict schema filters the topics even when the stage list has no SchemaFilterStage
+            if (schema and schema.strict and TOPICS_KEY in builder.available_keys
+                    and not LexicalGraphIndex._has_schema_filter(builder.stages)):
+                builder.add(SchemaFilterStage(schema=schema))
             components.extend(builder.build())
             logger.info(
                 'Custom extraction pipeline: %s',
-                ' → '.join(type(s).__name__ for s in config.extraction.stages)
+                ' → '.join(type(s).__name__ for s in builder.stages)
             )
             return (pre_processors, components)
 
