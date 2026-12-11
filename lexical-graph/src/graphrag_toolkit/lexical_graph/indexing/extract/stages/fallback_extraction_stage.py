@@ -88,8 +88,9 @@ class FallbackExtractionTransform(TransformComponent):
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
         position = {n.node_id: i for i, n in enumerate(nodes)}
-        exhausted = [n for n in nodes if n.metadata.get(EXTRACTION_STATUS_KEY) == EXTRACTION_STATUS_FAILED]
-        pending = [n for n in nodes if n.metadata.get(EXTRACTION_STATUS_KEY) != EXTRACTION_STATUS_FAILED]
+        arrived_failed = (EXTRACTION_STATUS_FAILED, EXTRACTION_STATUS_QUARANTINED)
+        exhausted = [n for n in nodes if n.metadata.get(EXTRACTION_STATUS_KEY) in arrived_failed]
+        pending = [n for n in nodes if n.metadata.get(EXTRACTION_STATUS_KEY) not in arrived_failed]
         resolved = []
 
         for i, transform in enumerate(self.transforms):
@@ -129,7 +130,7 @@ class FallbackExtractionStage(ExtractionStage):
 
     Stage 0 runs against every node; a node left failed after one stage is
     retried by the next, so only the failed subset moves on at each step.
-    A node that fails every stage in the chain, or arrives already failed, is
+    A node that fails every stage in the chain, or arrives failed or quarantined, is
     quarantined rather than blocking or corrupting the documents that
     succeeded. Nothing downstream reads the quarantined status: a quarantined
     node adds no topics unless an earlier stage already wrote them. A caller
@@ -142,9 +143,6 @@ class FallbackExtractionStage(ExtractionStage):
         if not chain:
             raise ValueError('FallbackExtractionStage requires at least one stage')
         self._chain = list(chain)
-
-    def inner_stages(self) -> List[ExtractionStage]:
-        return list(self._chain)
 
     def with_schema(self, schema) -> None:
         for stage in self._chain:

@@ -15,7 +15,7 @@ from graphrag_toolkit.lexical_graph.indexing.constants import (
     EXTRACTION_ERROR_KEY,
     EXTRACTION_STATUS_FAILED,
 )
-from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import error_text
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import ExtractorResultError, error_text
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +55,10 @@ class CustomExtractionTransform(TransformComponent):
         if result is None:
             return {}
         if not isinstance(result, dict):
-            raise TypeError(f'{self.name}: extractor_fn must return a dict, got {type(result).__name__}')
+            raise ExtractorResultError(f'{self.name}: extractor_fn must return a dict, got {type(result).__name__}')
         undeclared = sorted(set(result) - set(self.output_keys))
         if undeclared:
-            raise ValueError(f'{self.name}: extractor_fn returned keys {undeclared} that are not in output_keys {self.output_keys}')
+            raise ExtractorResultError(f'{self.name}: extractor_fn returned keys {undeclared} that are not in output_keys {self.output_keys}')
         return result
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:

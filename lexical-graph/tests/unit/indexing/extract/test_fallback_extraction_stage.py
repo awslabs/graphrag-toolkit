@@ -406,8 +406,8 @@ class TestFallbackExtractionStageSchema:
         FallbackExtractionStage(chain=[inner]).with_schema(schema)
         assert inner._schema is schema
 
-    def test_a_schema_filter_in_the_chain_counts_as_the_pipeline_filter(self):
-        """A strict schema must not add a second filter when a fallback chain already holds one."""
+    def test_a_strict_schema_still_filters_after_a_chain_that_holds_a_filter(self):
+        """A strict schema must add a filter after a fallback chain, because a filter inside the chain only sees failed nodes."""
         from unittest.mock import Mock
         from graphrag_toolkit.lexical_graph.indexing.constants import TOPICS_KEY
         from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema, EntityTypeConfig
@@ -419,7 +419,7 @@ class TestFallbackExtractionStageSchema:
         chain = FallbackExtractionStage(chain=[topics, SchemaFilterStage(schema=schema)])
         config = ExtractionConfig.from_stages(stages=[chain], schema=schema)
         (_, components) = LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=config))
-        assert [type(c).__name__ for c in components[1:]] == ['ClearExtractionStatus', 'FallbackExtractionTransform']
+        assert [type(c).__name__ for c in components[1:]] == ['ClearExtractionStatus', 'FallbackExtractionTransform', 'SchemaFilter']
 
 
 class TestFallbackExtractionStageQuarantine:
@@ -493,3 +493,23 @@ class TestExtractionStatusKeys:
             nodes = component(nodes)
         assert EXTRACTION_STATUS_KEY not in nodes[0].metadata and EXTRACTION_ERROR_KEY not in nodes[0].metadata
         assert nodes[0].metadata['out'] == 'p:a'
+
+
+class TestFallbackExtractionStageArrivingQuarantined:
+
+    def test_a_node_that_arrives_quarantined_runs_no_stage_and_keeps_its_error(self):
+        """A node quarantined by an earlier fallback stage must skip this chain and keep its first error."""
+        seen = []
+
+        def record(n):
+            seen.append(n.text)
+            return {'out': 'x'}
+
+        arrived = node('a')
+        arrived.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_QUARANTINED
+        arrived.metadata[EXTRACTION_ERROR_KEY] = 'RuntimeError: first chain'
+        stage = FallbackExtractionStage(chain=[CustomExtractionStage(extractor_fn=record, output_keys=['out'])])
+        [result] = stage.as_transform()([arrived])
+        assert seen == []
+        assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_QUARANTINED
+        assert result.metadata[EXTRACTION_ERROR_KEY] == 'RuntimeError: first chain'
