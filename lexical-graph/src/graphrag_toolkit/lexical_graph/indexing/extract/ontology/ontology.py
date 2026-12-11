@@ -79,9 +79,8 @@ class Ontology:
             convention - `graph.serialize()` is the supported way to write an
             ontology back out, which is why there is no `serialize()` method
             here.
-        namespace (str): The base IRI, detected from `@prefix :`, rdflib's
-            default namespace, the first `owl:Ontology` subject, or the
-            caller-supplied `base_iri`. Empty when none of those resolve; this
+        namespace (str): The base IRI, detected from `@prefix :`, the first
+            `owl:Ontology` subject, or the caller-supplied `base_iri`. Empty when none of those resolve; this
             is not an error, because nothing in the feature requires it.
     """
 
@@ -744,19 +743,15 @@ def _extract_base_iri(graph:Graph, base_iri:Optional[str]=None) -> Optional[str]
     """Detect the ontology's base IRI.
 
     In priority order: the Turtle `@prefix : <...>` declaration, which rdflib
-    surfaces as the empty prefix; rdflib's parser-level default namespace; the
-    first `owl:Ontology` subject; and finally the caller-supplied `base_iri`,
-    last so that an in-file declaration always wins.
+    surfaces as the empty prefix; the first `owl:Ontology` subject; and finally
+    the caller-supplied `base_iri`, last so that an in-file declaration always
+    wins.
 
     Returns None when none of those resolve.
     """
     for prefix, namespace in graph.namespaces():
         if prefix == '' and str(namespace):
             return str(namespace)
-
-    default_namespace = getattr(graph, 'default_namespace', None)
-    if default_namespace and str(default_namespace):
-        return str(default_namespace)
 
     for subject in sorted(str(s) for s in graph.subjects(RDF.type, OWL.Ontology)):
         if subject:

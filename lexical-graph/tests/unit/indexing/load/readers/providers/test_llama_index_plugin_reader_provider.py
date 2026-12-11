@@ -21,6 +21,7 @@ Tests cover:
 """
 
 import logging
+import threading
 import time
 import pytest
 from unittest.mock import Mock, MagicMock, patch, PropertyMock
@@ -329,15 +330,15 @@ class TestAuthFailures:
 class TestTimeout:
     """Tests for timeout enforcement.
 
-    The load functions block on an Event the test releases in a finally. Because
-    the timeout path abandons the worker (shutdown(wait=False)) instead of
-    joining it, releasing lets the leaked worker exit promptly rather than
-    lingering past the test.
+    Each load blocks on an Event that the test releases in a finally, which ends
+    the timed-out worker when the test ends.
     """
 
     @staticmethod
-    def _blocking_load(release):
+    def _blocking_load(release, threads=None):
         def load(**kwargs):
+            if threads is not None:
+                threads.append(threading.current_thread())
             release.wait(30)  # truly blocked until the test releases it
             return []
         return load
@@ -376,14 +377,14 @@ class TestTimeout:
         assert docs == []
 
     def test_timeout_returns_control_without_joining_worker(self):
-        """The timeout must return control instead of joining the runaway
-        worker. The load blocks until released; if read() joined the worker it
-        would block for the full 30s, so a fast return proves the fix."""
+        """read() must return at the timeout without joining the worker, and the
+        worker must be a daemon thread."""
         import threading
         import time as _time
         release = threading.Event()
+        worker_threads = []
         mock_module, _, mock_reader = _mock_reader_module()
-        mock_reader.load_data.side_effect = self._blocking_load(release)
+        mock_reader.load_data.side_effect = self._blocking_load(release, worker_threads)
         config = _make_config(timeout_seconds=1, max_retries=0, fail_on_error=True)
 
         with patch("importlib.import_module", return_value=mock_module):
@@ -398,6 +399,35 @@ class TestTimeout:
 
         # ~1s (the timeout), nowhere near the 30s the worker blocks for.
         assert elapsed < 10
+        assert [t.daemon for t in worker_threads] == [True]
+
+    def test_timed_out_reader_does_not_block_interpreter_exit(self):
+        """A process whose reader timed out must exit without waiting for the read."""
+        import subprocess
+        import sys
+        import textwrap
+
+        script = textwrap.dedent('''
+            import sys, threading
+            sys.path[:0] = {path!r}
+            from unittest.mock import patch
+            from {module} import _make_config, _mock_reader_module
+            from graphrag_toolkit.lexical_graph.indexing.load.readers.providers.llama_index_plugin_reader_provider import (
+                LlamaIndexPluginReaderProvider,
+            )
+
+            mock_module, _, mock_reader = _mock_reader_module()
+            mock_reader.load_data.side_effect = lambda **kwargs: threading.Event().wait(120)
+            config = _make_config(timeout_seconds=1, max_retries=0, fail_on_error=False)
+            with patch("importlib.import_module", return_value=mock_module):
+                assert LlamaIndexPluginReaderProvider(config).read() == []
+        ''').format(path=sys.path, module=__name__)
+
+        result = subprocess.run(
+            [sys.executable, '-c', script], capture_output=True, text=True, timeout=30,
+        )
+
+        assert result.returncode == 0, result.stderr
 
 
 # ---------------------------------------------------------------------------

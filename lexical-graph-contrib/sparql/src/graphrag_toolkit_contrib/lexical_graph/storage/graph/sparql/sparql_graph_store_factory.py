@@ -13,6 +13,7 @@ from graphrag_toolkit.lexical_graph.storage.graph import (
 
 from graphrag_toolkit_contrib.lexical_graph.storage.graph.sparql.sparql_graph_store import (
     SPARQLDatabaseClient,
+    has_authorization_header,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,11 +70,7 @@ class SPARQLGraphStoreFactory(GraphStoreFactoryMethod):
         if auth_type == BASIC_AUTH_TYPE and not username:
             raise ValueError('auth_type="basic" requires username and password')
 
-        headers = kwargs.get('headers') or {}
-        has_authorization_header = any(
-            name.lower() == 'authorization' for name in headers
-        )
-        if username and has_authorization_header:
+        if username and has_authorization_header(kwargs.get('headers') or {}):
             raise ValueError(
                 'SPARQL Basic authentication cannot be combined with an Authorization header'
             )

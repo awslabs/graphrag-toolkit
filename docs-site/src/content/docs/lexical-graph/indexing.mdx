@@ -240,7 +240,7 @@ graph_index.extract(
 
 The run records three things under `s3://<bucket>/<key_prefix>/<collection_id>/_runs/<run_id>/`, beside the collection it stages into:
 
-- **A plan**, written once, before any work is submitted: the document ids in order and the batch size that divides them. A restart divides the input exactly as the first run did, even on a host with fewer cores, so it produces the same batch jobs. A restart whose `extraction_batch_size` or document set differs from the plan is refused with a `RunPlanMismatch`: that is a new run, not a restart of this one.
+- **A plan**, written once, before any work is submitted: the document ids in order, the batch size that divides them, and the batch extractors' `max_batch_size`. A restart divides the input exactly as the first run did, even on a host with fewer cores or a different `max_batch_size`, so it produces the same batch jobs. A plan written by an earlier release has no `max_batch_size`, and a restart of it uses the configured value. A restart whose `extraction_batch_size` or document set differs from the plan is refused with a `RunPlanMismatch`: that is a new run, not a restart of this one.
 - **A record per partition** naming the Bedrock batch job it submitted. On a restart, a partition whose job completed has its output downloaded rather than submitted again; a job still running is waited on, since it bills to its end either way; a job that failed, expired, or described fewer nodes than the partition holds is submitted again as the next attempt. When the run finishes, the records are folded into one `rollup.json`.
 - **Nothing new for staged documents.** `staging_handler` reads the collection and leaves alone every source document already stored whole, whichever run stored it, so the restart writes only what is missing. The JSONL format keeps chunk ids inside its objects where a listing cannot see them, so a JSONL handler stores everything again.
 
@@ -458,7 +458,7 @@ You can use [Amazon Bedrock batch inference](https://docs.aws.amazon.com/bedrock
 | `s3_encryption_key_id` | KMS key ID for S3 object encryption | No |
 | `subnet_ids` | VPC subnet IDs for the batch job network configuration | No |
 | `security_group_ids` | VPC security group IDs | No |
-| `max_batch_size` | Maximum records per batch job (Bedrock limit: 50,000; jobs under 100 records are skipped and processed inline) | `25000` |
+| `max_batch_size` | Maximum records per batch job (toolkit maximum: 50,000; jobs under 100 records are skipped and processed inline) | `3000` |
 | `max_num_concurrent_batches` | Maximum concurrent batch jobs per worker | `3` |
 | `delete_on_success` | Whether to delete S3 job files after a successful run | `True` |
 

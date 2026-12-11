@@ -26,8 +26,10 @@ Usage:
 
 import importlib
 import os
+import queue
 import re
 import signal
+import threading
 import time
 from typing import Any, List, Optional
 from functools import wraps
@@ -489,45 +491,38 @@ class LlamaIndexPluginReaderProvider:
     def _execute_with_timeout(
         self, load_fn: Any, load_args: dict
     ) -> List[Document]:
-        """Run the load function, bounding how long the *caller* waits.
+        """Run the load function and bound how long the caller waits.
 
-        This is a soft timeout, not a hard kill: a ThreadPoolExecutor cannot
-        cancel a thread that is already running (e.g. blocked in a socket read
-        with no timeout). On timeout we abandon the worker with
-        ``shutdown(wait=False)`` rather than joining it, so the caller regains
-        control and the retry/backoff and fail_on_error paths stay reachable -
-        but the worker thread leaks until the underlying call returns (bounded
-        by max_retries). The leaked worker also holds the process open: at
-        interpreter exit concurrent.futures joins any worker still running, so
-        read() returns on time but shutdown blocks. For a real hang guard, set a
-        client-level timeout in the reader's init_args (e.g. an SDK ``timeout=``
-        in seconds), which stops the hang at the transport.
+        The load runs on a daemon thread, which does not hold the process open.
+        On timeout the caller gets ReaderTimeoutError and the load keeps running
+        until it returns or the process exits. A client-level timeout in the
+        reader's init_args stops the load itself.
         """
-        import concurrent.futures
-
         timeout = self._config.timeout_seconds or 120
+        outcome: queue.Queue = queue.Queue()
 
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        try:
-            future = executor.submit(self._call_load_fn, load_fn, load_args)
+        def run():
             try:
-                return future.result(timeout=timeout)
-            except concurrent.futures.TimeoutError as e:
-                logger.debug(
-                    f"LlamaIndexPlugin: {self._config.reader_class} exceeded "
-                    f"timeout of {timeout}s; abandoning the worker thread (it "
-                    f"leaks until the underlying call returns). Set a client-level "
-                    f"timeout in init_args for a hard bound."
-                )
-                raise ReaderTimeoutError(
-                    f"Reader {self._config.reader_class} exceeded "
-                    f"timeout of {timeout}s"
-                ) from e
-        finally:
-            # wait=False so a runaway worker is abandoned, not joined - joining
-            # here would defeat the timeout. cancel_futures drops any work that
-            # never started.
-            executor.shutdown(wait=False, cancel_futures=True)
+                outcome.put((True, self._call_load_fn(load_fn, load_args)))
+            except BaseException as e:
+                outcome.put((False, e))
+
+        threading.Thread(target=run, daemon=True).start()
+        try:
+            succeeded, value = outcome.get(timeout=timeout)
+        except queue.Empty as e:
+            logger.debug(
+                f"LlamaIndexPlugin: {self._config.reader_class} exceeded "
+                f"timeout of {timeout}s; the load keeps running on a daemon "
+                f"thread. Set a client-level timeout in init_args to stop it."
+            )
+            raise ReaderTimeoutError(
+                f"Reader {self._config.reader_class} exceeded "
+                f"timeout of {timeout}s"
+            ) from e
+        if succeeded:
+            return value
+        raise value
 
     def _call_load_fn(self, load_fn: Any, load_args: dict) -> List[Document]:
         """Call the load function, handling input_source parameter flexibility."""

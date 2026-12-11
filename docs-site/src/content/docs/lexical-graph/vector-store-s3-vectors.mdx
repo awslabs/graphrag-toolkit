@@ -7,6 +7,7 @@ title: S3 Vectors Vector Store
   - [Overview](#overview)
   - [Creating an S3 Vectors vector store](#creating-an-s3-vectors-vector-store)
     - [Connection string parameters](#connection-string-parameters)
+    - [Creating the vector bucket](#creating-the-vector-bucket)
   - [IAM permissions required to use Amazon S3 Vectors as a vector store](#iam-permissions-required-to-use-amazon-s3-vectors-as-a-vector-store)
     - [Indexing](#indexing)
     - [Querying](#querying)
@@ -45,7 +46,7 @@ The connection string includes two parameters:
 
 #####  `bucket_name` 
 
-Mandatory. Name of an Amazon S3 vector bucket in the same AWS Region as the application running the graphrag-toolkit. If the vector bucket does not already exist, the indexing process will create a new bucket.
+Mandatory. Name of an existing Amazon S3 vector bucket in the same AWS Region as the application running the graphrag-toolkit. The graphrag-toolkit does not create the vector bucket: see [Creating the vector bucket](#creating-the-vector-bucket). If the bucket does not exist, indexing and query operations raise a `ConfigurationError`.
 
 #####  `index_prefix` 
 
@@ -73,6 +74,16 @@ the application will create the following chunk indexes:
    - `app1.chunk`
    - `app1.chunk-admin`
 
+#### Creating the vector bucket
+
+Create the vector bucket before you index. The indexing process creates the indexes inside the bucket, but not the bucket itself. You can create the bucket with the AWS CLI:
+
+```
+aws s3vectors create-vector-bucket --vector-bucket-name my-s3-vectors-bucket
+```
+
+The S3 Vectors [quickstart AWS CloudFormation templates](https://github.com/awslabs/graphrag-toolkit/blob/main/examples/lexical-graph/cloudformation-templates/) (`graphrag-toolkit-neptune-analytics-s3-vectors.json` and `graphrag-toolkit-neptune-db-s3-vectors.json`) also create a vector bucket. See [Creating a vector bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-buckets-create.html) in the Amazon S3 User Guide for the encryption options.
+
 ### IAM permissions required to use Amazon S3 Vectors as a vector store
 
 #### Indexing
@@ -80,7 +91,6 @@ the application will create the following chunk indexes:
 The identity under which the graphrag-toolkit's indexing process runs requires the following IAM permissions:
 
   - `s3Vectors:GetVectorBucket`
-  - `s3Vectors:CreateVectorBucket`
   - `s3Vectors:GetIndex`
   - `s3Vectors:CreateIndex`
   - `s3Vectors:DeleteVectors`

@@ -73,7 +73,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Create virtual environment
         run: uv venv --seed .venv
@@ -99,7 +99,7 @@ jobs:
           PYTHONPATH=src .venv/bin/python -m pytest \
             -v --cov-config=.coveragerc --cov=graphrag_toolkit.lexical_graph \
             --cov=graphrag_toolkit_contrib \
-            -l --tb=short --maxfail=1 --cov-fail-under=56 \
+            -l --tb=short --maxfail=1 --cov-fail-under=80 \
             tests/ ../lexical-graph-contrib/sparql/tests/
 
       - name: Run Claude batch request tests on anthropic 1.x
