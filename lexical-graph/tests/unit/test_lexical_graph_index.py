@@ -121,8 +121,8 @@ class TestCustomPipelineIntegration:
 
         # Chunking should be first (default SentenceSplitter)
         assert isinstance(components[0], SentenceSplitter)
-        # 3 stage transforms after chunking
-        assert len(components) == 4
+        # The status reset and 3 stage transforms after chunking
+        assert len(components) == 5
         assert len(pre_processors) == 0
 
     def test_from_stages_schema_injected_into_topic_stage(self):

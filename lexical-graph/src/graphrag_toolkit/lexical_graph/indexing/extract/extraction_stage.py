@@ -35,5 +35,5 @@ class ExtractionStage(ABC):
 
     @property
     def stage_type(self) -> str:
-        """Stage type identifier: 'local', 'llm', 'filter', or 'transform'."""
+        """Stage type identifier: 'local', 'llm', 'filter', 'transform', 'custom' or 'fallback'."""
         return 'transform'
