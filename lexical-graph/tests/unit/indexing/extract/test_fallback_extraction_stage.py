@@ -405,3 +405,18 @@ class TestFallbackExtractionStageSchema:
         inner = LLMTopicExtractionStage()
         FallbackExtractionStage(chain=[inner]).with_schema(schema)
         assert inner._schema is schema
+
+    def test_a_schema_filter_in_the_chain_counts_as_the_pipeline_filter(self):
+        """A strict schema must not add a second filter when a fallback chain already holds one."""
+        from unittest.mock import Mock
+        from graphrag_toolkit.lexical_graph.indexing.constants import TOPICS_KEY
+        from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema, EntityTypeConfig
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.schema_filter_stage import SchemaFilterStage
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import ExtractionConfig, IndexingConfig, LexicalGraphIndex
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=True)
+        topics = CustomExtractionStage(extractor_fn=lambda node: {TOPICS_KEY: {}}, output_keys=[TOPICS_KEY])
+        chain = FallbackExtractionStage(chain=[topics, SchemaFilterStage(schema=schema)])
+        config = ExtractionConfig.from_stages(stages=[chain], schema=schema)
+        (_, components) = LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=config))
+        assert [type(c).__name__ for c in components[1:]] == ['FallbackExtractionTransform']
