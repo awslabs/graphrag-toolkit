@@ -63,7 +63,11 @@ class BatchTopicExtractionStage(ExtractionStage):
         self._schema = schema
 
     def with_schema(self, schema: ExtractionSchema) -> None:
-        """Use the pipeline's schema unless the stage was built with its own."""
+        """Use the pipeline's schema unless the stage was built with its own.
+
+        The schema is stored on this instance, so a stage reused in a second pipeline
+        keeps the first pipeline's schema. Build a new stage for each pipeline.
+        """
         if self._schema is None:
             self._schema = schema
 
