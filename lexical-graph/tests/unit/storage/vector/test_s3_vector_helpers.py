@@ -7,6 +7,7 @@ import json
 from unittest.mock import MagicMock, patch, PropertyMock
 
 import pytest
+from botocore.exceptions import ClientError
 from llama_index.core.schema import QueryBundle, TextNode
 from llama_index.core.vector_stores.types import (
     FilterCondition,
@@ -15,11 +16,13 @@ from llama_index.core.vector_stores.types import (
     MetadataFilters,
 )
 
+from graphrag_toolkit.lexical_graph.errors import ConfigurationError
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.tenant_id import TenantId
 import graphrag_toolkit.lexical_graph.storage.vector.s3_vector_indexes as svi
 from graphrag_toolkit.lexical_graph.storage.vector.s3_vector_indexes import (
     _node_to_s3_vector,
+    check_vector_bucket,
     filter_config_to_s3_filters,
     formatter_for_type,
     node_to_s3_vector,
@@ -326,3 +329,96 @@ class TestValidateMetadataLimits:
         meta = {f'k{i}': i for i in range(60)}
         with pytest.raises(ValueError):
             validate_metadata_limits(meta, max_tags=50, vector_id='n1')
+
+
+def _client_error(code, operation='GetVectorBucket'):
+    return ClientError({'Error': {'Code': code, 'Message': code}}, operation)
+
+
+class TestCheckVectorBucket:
+    """The toolkit creates indexes, not vector buckets."""
+
+    def test_existing_bucket_returns_true(self):
+        client = MagicMock()
+
+        assert check_vector_bucket(client, 'my-bucket') is True
+        client.get_vector_bucket.assert_called_once_with(vectorBucketName='my-bucket')
+
+    def test_missing_bucket_raises_configuration_error_naming_the_bucket(self):
+        client = MagicMock()
+        client.get_vector_bucket.side_effect = _client_error('NotFoundException')
+
+        with pytest.raises(ConfigurationError) as e:
+            check_vector_bucket(client, 'my-bucket')
+
+        message = str(e.value)
+        assert "S3 vector bucket 'my-bucket' does not exist" in message
+        assert 'aws s3vectors create-vector-bucket --vector-bucket-name my-bucket' in message
+        assert 'not writeable' not in message
+        client.create_vector_bucket.assert_not_called()
+
+    def test_missing_bucket_error_names_the_client_region(self):
+        client = MagicMock()
+        client.meta.region_name = 'eu-west-1'
+        client.get_vector_bucket.side_effect = _client_error('NotFoundException')
+
+        with pytest.raises(ConfigurationError, match="does not exist in region 'eu-west-1'"):
+            check_vector_bucket(client, 'my-bucket')
+
+    def test_other_client_errors_propagate_unchanged(self):
+        client = MagicMock()
+        client.get_vector_bucket.side_effect = _client_error('AccessDeniedException')
+
+        with pytest.raises(ClientError) as e:
+            check_vector_bucket(client, 'my-bucket')
+
+        assert e.value.response['Error']['Code'] == 'AccessDeniedException'
+
+
+class TestClientInitialization:
+    """`client` hands out a client only once the bucket and index check passed."""
+
+    def _index(self):
+        return svi.S3VectorIndex.model_construct(
+            index_name='chunk',
+            bucket_name='my-bucket',
+            prefix=None,
+            kms_key_arn=None,
+            embed_model=MagicMock(),
+            dimensions=3,
+            tenant_id=TenantId(),
+            initialized=False,
+            writeable=True,
+        )
+
+    def _config(self, client):
+        config = MagicMock()
+        config.session.client.return_value = client
+        return patch.object(svi, 'GraphRAGConfig', config)
+
+    def test_missing_bucket_raises_on_every_access(self):
+        index = self._index()
+        client = MagicMock()
+        client.get_vector_bucket.side_effect = _client_error('NotFoundException')
+
+        with self._config(client):
+            for _ in range(2):
+                with pytest.raises(ConfigurationError, match="'my-bucket' does not exist"):
+                    index.client
+
+        assert client.get_vector_bucket.call_count == 2
+        assert index.initialized is False
+        client.create_index.assert_not_called()
+
+    def test_existing_bucket_and_index_initializes_once(self):
+        index = self._index()
+        client = MagicMock()
+
+        with self._config(client) as config:
+            assert index.client is client
+            assert index.client is client
+
+        assert index.initialized is True
+        assert config.session.client.call_count == 1
+        client.get_vector_bucket.assert_called_once_with(vectorBucketName='my-bucket')
+        client.get_index.assert_called_once_with(vectorBucketName='my-bucket', indexName='chunk')
