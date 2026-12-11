@@ -157,7 +157,7 @@ def test_many_errors_show_three_and_a_count():
 def test_errors_list_is_capped_at_50_plus_a_count_line():
     topics = ','.join(['5'] * 20000)
     err = _check('{"source": {"sourceId": "s", "versioning": {}}, "topics": [' + topics + ']}')
-    assert len(err.errors) <= 51
+    assert len(err.errors) == 51
     assert err.errors[-1].startswith('(+') and err.errors[-1].endswith(' more)')
     assert len(str(err)) < 1500
 
@@ -239,46 +239,36 @@ def test_error_raised_while_reading_text_is_not_hidden():
 
 # ---- size limits and no leak of node text ----
 
-@pytest.mark.parametrize('char', ['A', 'é', '😀', '\n', '"', '\\'])
-def test_message_shows_exactly_200_characters_of_a_long_text(char):
-    text = char * 5000
+LATE_SECRET_TEXT = ('{"source": {"sourceId": "s", "versioning": {}}, "topics": [], "pad": "' + 'x' * 300
+                    + '", "score": "SECRET-AFTER-200"}')
+
+
+@pytest.mark.parametrize('text, cut', [
+    *[(char * 5000, True) for char in ['A', 'é', '😀', '\n', '"', '\\']],
+    ('{' + 'x' * 199, False),
+    ('{' + 'x' * 200, True),
+])
+def test_message_shows_at_most_200_characters_and_marks_a_cut(text, cut):
     err = _check(text)
     assert _snippet(err) == text[:200]
-    assert str(err).endswith('...')
+    assert str(err).endswith('...') is cut
 
 
-def test_text_of_exactly_200_characters_is_not_marked_cut():
-    text = '{' + 'x' * 199
-    err = _check(text)
-    assert _snippet(err) == text
-    assert not str(err).endswith('...')
-
-
-def test_text_after_char_200_is_nowhere_in_the_error():
-    secret = 'SECRET-AFTER-200'
-    text = ('{"source": {"sourceId": "s", "versioning": {}}, "topics": [], "pad": "' + 'x' * 300
-            + '", "score": "' + secret + '"}')
-    assert text.index(secret) > 200
-    err = _check(text)
-    assert 'score: Input should be a valid number' in str(err)
-    assert not _leaks(err, secret)
-
-
-def test_late_bad_value_in_a_long_text_is_not_copied():
-    text = (HEAD + '{"topic": "' + 'p' * 400 + '", "topicId": "i", '
-            '"statements": [{"statement": "SECRETVALUE", "score": "not-a-number"}]}]}')
-    err = _check(text)
-    assert 'score' in str(err)
-    assert not _leaks(err, 'SECRETVALUE')
-
-
-def test_bad_values_are_not_copied_into_the_message():
-    text = '{"source": {"sourceId": "SECRET-123", "metadata": {}, "versioning": {"valid_to": "SECRET-456"}}}'
+@pytest.mark.parametrize('text, fragment, secret', [
+    (LATE_SECRET_TEXT, 'score: Input should be a valid number', 'SECRET-AFTER-200'),
+    (HEAD + '{"topic": "' + 'p' * 400 + '", "topicId": "i", '
+     '"statements": [{"statement": "SECRETVALUE", "score": "not-a-number"}]}]}', 'score', 'SECRETVALUE'),
+    ('{"source": {"sourceId": "SECRET-123", "metadata": {}, "versioning": {"valid_to": "SECRET-456"}}}',
+     'valid_to', 'SECRET'),
+])
+def test_bad_values_and_text_past_200_characters_are_not_copied(text, fragment, secret):
     err = _check(text)
     first = _lines(err)[0]
-    assert 'valid_to' in first
-    assert 'SECRET' not in first and 'input_value' not in first
-    assert 'SECRET' not in repr(err.errors)
+    assert fragment in first
+    assert secret not in first and 'input_value' not in first
+    assert secret not in repr(err.errors)
+    if secret not in text[:200]:
+        assert not _leaks(err, secret)
 
 
 # ---- no chaining ----
@@ -330,30 +320,19 @@ def _run(comp):
     return comp._get_search_results_for_query(QueryBundle('q'))
 
 
-def test_composite_plain_text_names_the_sub_retriever():
+@pytest.mark.parametrize('specs, name, index', [
+    ([(BadRetriever, ['hello'])], 'BadRetriever', 0),
+    ([(GoodRetriever, [VALID, 'bad', VALID])], 'GoodRetriever', 1),
+    ([(GoodRetriever, [VALID] * 3), (BadRetriever, [VALID, 'bad'])], 'BadRetriever', 1),
+    *[([(BadRetriever, ['not json' if i == pos else VALID for i in range(100)])], 'BadRetriever', pos)
+      for pos in (0, 1, 99)],
+])
+def test_composite_names_the_sub_retriever_and_the_position_inside_it(specs, name, index):
     with pytest.raises(MalformedSearchResultNodeError) as exc:
-        _run(_composite([_sub(BadRetriever, ['hello'])]))
-    assert "Retriever 'BadRetriever'" in str(exc.value)
-    assert 'index 0' in str(exc.value)
-
-
-def test_composite_index_is_position_inside_that_retriever():
-    with pytest.raises(MalformedSearchResultNodeError) as exc:
-        _run(_composite([_sub(GoodRetriever, [VALID, 'bad', VALID])]))
-    assert exc.value.index == 1
-    comp = _composite([_sub(GoodRetriever, [VALID, VALID, VALID]), _sub(BadRetriever, [VALID, 'bad'])])
-    with pytest.raises(MalformedSearchResultNodeError) as exc:
-        _run(comp)
-    assert (exc.value.retriever_name, exc.value.index) == ('BadRetriever', 1)
-
-
-@pytest.mark.parametrize('position', [0, 1, 99])
-def test_composite_one_bad_node_among_many_names_its_position(position):
-    texts = [VALID] * 100
-    texts[position] = 'not json'
-    with pytest.raises(MalformedSearchResultNodeError) as exc:
-        _run(_composite([_sub(BadRetriever, texts)]))
-    assert exc.value.index == position
+        _run(_composite([_sub(cls, texts) for cls, texts in specs]))
+    assert (exc.value.retriever_name, exc.value.index) == (name, index)
+    assert f'Retriever {name!r}' in str(exc.value)
+    assert f'index {index} ' in str(exc.value)
 
 
 @pytest.mark.parametrize('bad_slot', [0, 1, 2])
@@ -393,23 +372,19 @@ def test_composite_does_not_turn_a_retriever_failure_into_the_node_error():
         _run(_composite([sub]))
 
 
-def test_composite_string_source_raises_new_error_not_attribute_error():
-    comp = _composite([_sub(BadRetriever, ['{"source": "doc1", "topics": []}'])])
-    with pytest.raises(MalformedSearchResultNodeError) as exc:
-        _run(comp)
-    assert "Retriever 'BadRetriever'" in str(exc.value)
-    assert 'got a string' in str(exc.value)
-
-
-def test_composite_string_source_is_rejected_even_with_no_processors():
-    comp = _composite([_sub(BadRetriever, ['{"source": "doc1", "topics": []}'])], processors=[])
+@pytest.mark.parametrize('kw', [{}, {'processors': []}])
+def test_composite_string_source_raises_the_node_error_with_both_hints(kw):
+    comp = _composite([_sub(BadRetriever, ['{"source": "doc1", "topics": []}'])], **kw)
     with pytest.raises(MalformedSearchResultNodeError) as exc:
         _run(comp)
     msg = str(exc.value)
     assert "Retriever 'BadRetriever'" in msg
+    assert 'got a string' in msg
     assert 'must be an object' in msg and 'not a string' in msg
     assert 'rejected in every composite' in msg
     assert 'Change the retriever to return a source object' in msg
+    assert 'built-in retriever passed as an instance' in msg
+    assert 'formatting_processors=[]' in msg and 'pass the class instead' in msg
 
 
 # ---- real built-in output (retrieve() of each built-in retriever) ----
@@ -468,3 +443,16 @@ def test_builtin_default_formatted_output_has_string_source():
     assert isinstance(validate_search_result_node(nodes[0].node, 'R', 0), SearchResult)
     with pytest.raises(MalformedSearchResultNodeError):
         validate_search_result_node(nodes[0].node, 'R', 0, require_source_object=True)
+
+
+def test_composite_builtin_instance_with_default_formatting_gets_the_instance_hint():
+    # an instance keeps the default formatting processors, so its source is already a string
+    instance, nodes = _builtin(ChunkBasedSearch, processors=[])
+    instance.retrieve = MagicMock(return_value=nodes)
+    with pytest.raises(MalformedSearchResultNodeError) as exc:
+        _run(_composite([instance]))
+    msg = str(exc.value)
+    assert (exc.value.retriever_name, exc.value.index) == ('ChunkBasedSearch', 0)
+    assert 'got a string' in msg
+    assert 'built-in retriever passed as an instance' in msg
+    assert 'formatting_processors=[]' in msg and 'pass the class instead' in msg

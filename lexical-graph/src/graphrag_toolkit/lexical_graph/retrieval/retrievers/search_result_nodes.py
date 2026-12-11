@@ -20,7 +20,9 @@ _EXPECTED = (
 _SOURCE_HINT = (
     "A node's source must be an object ({\"sourceId\": ..., \"metadata\": {}, \"versioning\": {}}), not a string: "
     'a string source is rejected in every composite. '
-    'Change the retriever to return a source object.'
+    'Change the retriever to return a source object. '
+    'If this is a built-in retriever passed as an instance, build it with `formatting_processors=[]`, '
+    'or pass the class instead.'
 )
 # The adapter does not exist yet: reword this line when it is added
 _FIX_HINT = 'A retriever that returns plain text needs the ExternalRetrieverAdapter wrapper (planned; not available yet).'
