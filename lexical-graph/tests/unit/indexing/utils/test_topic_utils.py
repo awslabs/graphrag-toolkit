@@ -11,6 +11,7 @@ from graphrag_toolkit.lexical_graph.indexing.utils.topic_utils import (
     strip_full_stop,
     remove_parenthetical_content,
     remove_articles,
+    label_value,
     parse_extracted_topics
 )
 from graphrag_toolkit.lexical_graph.indexing.model import TopicCollection, Topic, Statement, Entity, Fact, Relation
@@ -423,3 +424,132 @@ the Company|Organization
         
         # Article should be removed
         assert topics.topics[0].entities[0].value == "Company"
+
+
+class TestLabelValue:
+    """Tests for label_value function."""
+
+    def test_label_value_returns_text_after_label(self):
+        """Verify label_value drops the label and surrounding whitespace."""
+        assert label_value("topic:  Retry policy ") == "Retry policy"
+
+    def test_label_value_keeps_later_colons(self):
+        """Verify label_value splits on the first colon only."""
+        assert label_value("proposition: Starts at 10:30: daily") == "Starts at 10:30: daily"
+
+    def test_label_value_keeps_underscores(self):
+        """Verify label_value does not rewrite underscores."""
+        assert label_value("proposition: MAX_RETRIES is 5") == "MAX_RETRIES is 5"
+
+    def test_label_value_with_no_text(self):
+        """Verify label_value returns an empty string for a bare label."""
+        assert label_value("proposition:") == ""
+
+
+class TestParseExtractedTopicsPreservesText:
+    """Topic and proposition text is kept verbatim: colons and underscores survive."""
+
+    RAW_TEXT = """topic: Retry policy: defaults
+
+  entities:
+
+    Retry Service|Service
+    Acme Corp|Organization
+
+  proposition: The Retry Service reads MAX_RETRIES from s3vectors://my-bucket/app1
+
+    entity-entity relationships:
+    Retry Service|OWNED_BY|Acme Corp
+
+    entity-attributes:
+    Retry Service|HAS_SETTING|MAX_RETRIES
+
+  proposition: The Retry Service runs a cleanup job at 10:30 UTC every day
+
+    entity-entity relationships:
+
+    entity-attributes:
+    Retry Service|RUNS_AT|10:30 UTC
+"""
+
+    def _parse(self, raw_text=None):
+        topics, garbage = parse_extracted_topics(raw_text or self.RAW_TEXT)
+        assert garbage == []
+        assert len(topics.topics) == 1
+        return topics.topics[0]
+
+    def test_topic_keeps_colon(self):
+        """Verify a colon inside the topic text is kept."""
+        assert self._parse().value == "Retry policy: defaults"
+
+    def test_statement_keeps_url_and_underscore_identifier(self):
+        """Verify a URL scheme and an underscore identifier survive in a statement."""
+        statement = self._parse().statements[0]
+        assert statement.value == "The Retry Service reads MAX_RETRIES from s3vectors://my-bucket/app1"
+
+    def test_statement_keeps_time(self):
+        """Verify a clock time keeps its colon."""
+        statement = self._parse().statements[1]
+        assert statement.value == "The Retry Service runs a cleanup job at 10:30 UTC every day"
+
+    def test_statement_keeps_multiple_colons(self):
+        """Verify every colon after the label is kept."""
+        raw_text = """topic: Config
+entities:
+Retry Service|Service
+proposition: The Retry Service log line reads level: INFO, at: 10:30:15
+Retry Service|HAS_LOG_LEVEL|INFO
+"""
+        statement = self._parse(raw_text).statements[0]
+        assert statement.value == "The Retry Service log line reads level: INFO, at: 10:30:15"
+
+    def test_topic_keeps_underscore_and_still_strips_full_stop(self):
+        """Verify topic text keeps underscores and colons while the trailing full stop goes."""
+        raw_text = """topic: MAX_RETRIES setting: 10:30.
+entities:
+Retry Service|Service
+"""
+        assert self._parse(raw_text).value == "MAX_RETRIES setting: 10:30"
+
+    def test_relationship_and_attribute_names_are_still_normalized(self):
+        """Verify relationship and attribute names still have underscores replaced."""
+        statements = self._parse().statements
+        predicates = [fact.predicate.value for s in statements for fact in s.facts]
+        assert predicates == ["OWNED BY", "HAS SETTING", "RUNS AT"]
+
+    def test_complement_keeps_underscores(self):
+        """Verify an attribute value keeps its underscores while the attribute name is normalised."""
+        fact = self._parse().statements[0].facts[1]
+        assert (fact.predicate.value, fact.complement.value) == ("HAS SETTING", "MAX_RETRIES")
+
+    def test_unlisted_subject_fact_and_detail_keep_the_value(self):
+        """Verify a fact whose subject is not a listed entity keeps its value verbatim in the fact and the detail."""
+        raw_text = """topic: Exports
+entities:
+Orders API|Service
+proposition: The Orders API writes exports to s3://example-exports/daily_orders/
+entity-attributes:
+Orders API|EXPORTS_TO|s3://example-exports/daily_orders/
+Export Job|WRITES_TO|s3://example-exports/daily_orders/
+"""
+        statement = self._parse(raw_text).statements[0]
+        assert [f.complement.value for f in statement.facts] == ["s3://example-exports/daily_orders/"] * 2
+        assert statement.details == ["Export Job WRITES TO s3://example-exports/daily_orders/"]
+
+    def test_detail_line_keeps_values_after_subject_and_predicate(self):
+        """Verify a line that forms no fact normalises its subject and predicate and keeps the rest verbatim."""
+        raw_text = """topic: Exports
+proposition: The Orders API writes exports to s3://example-exports/daily_orders/
+entity-attributes:
+Orders API|EXPORTS_TO|s3://example-exports/daily_orders/|nightly_run
+"""
+        statement = self._parse(raw_text).statements[0]
+        assert statement.details == ["Orders API EXPORTS TO s3://example-exports/daily_orders/ nightly_run"]
+
+    def test_entity_values_and_classifications_are_unchanged(self):
+        """Verify entity parsing is unchanged by the topic and proposition fix."""
+        entities = self._parse().entities
+        assert [(e.value, e.classification) for e in entities] == [
+            ("Retry Service", "Service"),
+            ("Acme Corp", "Organization"),
+        ]

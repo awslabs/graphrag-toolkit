@@ -7,6 +7,7 @@ import math
 import multiprocessing
 import time
 from collections import defaultdict, deque
+from dataclasses import replace
 from pipe import Pipe
 from typing import List, Optional, Sequence, Generator, Iterable, Any, Tuple
 
@@ -561,13 +562,32 @@ class ExtractionPipeline():
             list(source_documents_from_source_types(inputs))
         ))
 
+        batch_extractors = [
+            extractor
+            for extractor in map(self._unwrap_component, self.ingestion_pipeline.transformations)
+            if isinstance(extractor, BatchExtractorBase)
+        ]
+        job_sizes = {extractor.batch_config.max_batch_size for extractor in batch_extractors}
+
         plan = self.run_plan_store.resolve(RunPlan(
             run_id=self.run_id,
             document_ids=[_document_id(source_document) for source_document in source_documents],
             num_workers=self.num_workers,
             batch_size=self.batch_size,
-            config=_json_carriable(GraphRAGConfig.get_config_snapshot())
+            config=_json_carriable(GraphRAGConfig.get_config_snapshot()),
+            max_batch_size=job_sizes.pop() if len(job_sizes) == 1 else None,
         ))
+
+        # The extractors cut their own jobs, in the worker processes, so the
+        # recorded size has to be in each extractor's config before they go.
+        if plan.max_batch_size is not None:
+            for extractor in batch_extractors:
+                if extractor.batch_config.max_batch_size != plan.max_batch_size:
+                    logger.info(
+                        f'Using the max_batch_size this run started with '
+                        f'[recorded: {plan.max_batch_size}, configured: {extractor.batch_config.max_batch_size}]'
+                    )
+                    extractor.batch_config = replace(extractor.batch_config, max_batch_size=plan.max_batch_size)
 
         return _in_plan_order(source_documents, plan.document_ids), plan
 

@@ -41,10 +41,11 @@ class SemanticChunkBeamGraphSearch(SemanticGuidedBaseChunkRetriever):
 
         cypher = f"""
         // get top entities for chunk (semantic beam search)
-        MATCH (e)-[:`__SUBJECT__`|`__OBJECT__`]->()-[:`__SUPPORTS__`]->(`__Statement__`)-[:`__MENTIONED_IN__`]->(c)
+        MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Statement__`)<-[:`__SUPPORTS__`]-(:`__Fact__`)
+              <-[:`__SUBJECT__`|`__OBJECT__`]-(e:`__Entity__`)
         WHERE {self.graph_store.node_id('c.chunkId')} = $chunkId
         WITH DISTINCT e AS entity
-        MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->()
+        MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)
         RETURN {self.graph_store.node_id('entity.entityId')} AS entityId, count(r) AS score ORDER BY score DESC LIMIT $limit
         """
 
@@ -53,7 +54,8 @@ class SemanticChunkBeamGraphSearch(SemanticGuidedBaseChunkRetriever):
 
         cypher = f"""
         // get neighboring chunks for common entities (semantic beam search)
-        MATCH (entity)-[:`__SUBJECT__`|`__OBJECT__`]->()-[:`__SUPPORTS__`]->(`__Statement__`)-[:`__MENTIONED_IN__`]->(e_neighbors)
+        MATCH (entity:`__Entity__`)-[:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)-[:`__SUPPORTS__`]->(:`__Statement__`)
+              -[:`__MENTIONED_IN__`]->(e_neighbors:`__Chunk__`)
         WHERE {self.graph_store.node_id('entity.entityId')} IN $entityIds
         AND {self.graph_store.node_id('e_neighbors.chunkId')} <> $chunkId
         WITH DISTINCT e_neighbors AS neighbors, entity

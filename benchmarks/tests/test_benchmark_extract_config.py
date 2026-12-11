@@ -456,6 +456,19 @@ class TestVariableNameIsPinned:
         assert result.returncode != 0
         assert 'BENCHMARK_MAX_NUM_CONCURRENT_BATCHES must be a positive integer' in result.stdout
 
+    @pytest.mark.parametrize('env_type', ['neptune-db-aoss', 'neptune-db-postgresql', 'neo4j-aoss'])
+    def test_graph_query_baseline_is_refused_on_an_env_type_without_a_neptune_analytics_graph(self, env_type):
+        result = self._run_guard({'BYOKG_GRAPH_QUERY_AGENT': 'TRUE', 'ENV_TYPE': env_type})
+        assert result.returncode != 0
+        assert 'needs a neptune-graph env type' in result.stdout
+
+    @pytest.mark.parametrize('env', [
+        {'ENV_TYPE': 'neptune-graph'}, {'ENV_TYPE': 'neptune-graph-aoss'},
+        {'ENV_TYPE': 'neptune-db-aoss', 'BYOKG_NEPTUNE_GRAPH': 'neptune-graph://g-0123456789'},
+        {'ENV_TYPE': 'neptune-db-aoss', 'BYOKG_GRAPH_QUERY_AGENT': 'false'}])
+    def test_graph_query_baseline_is_allowed_where_a_graph_exists_or_it_is_off(self, env):
+        assert self._run_guard({'BYOKG_GRAPH_QUERY_AGENT': 'true', **env}).returncode == 0
+
     def test_harness_accepts_the_settings_unset(self):
         assert self._run_guard({}).returncode == 0
 

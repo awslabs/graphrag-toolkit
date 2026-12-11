@@ -3,11 +3,14 @@
 
 import logging
 import abc
+import concurrent.futures
+import functools
 import time
 from typing import List, Any, Type, Optional
 from importlib.metadata import version, PackageNotFoundError
 
 from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
+from graphrag_toolkit.lexical_graph.errors import GraphQueryError
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.versioning import VALID_FROM, VALID_TO, EXTRACT_TIMESTAMP, BUILD_TIMESTAMP, VERSION_INDEPENDENT_ID_FIELDS, TIMESTAMP_LOWER_BOUND, TIMESTAMP_UPPER_BOUND
 from graphrag_toolkit.lexical_graph.storage.graph import GraphQueryOperation, GraphStore
@@ -46,6 +49,11 @@ DEFAULT_FORMATTING_PROCESSORS = [
     ClearTopicIds,
     TruncateResults
 ]
+
+@functools.cache
+def _warn_per_node_fallback(store_type:str, batched_operation:GraphQueryOperation, single_operation:GraphQueryOperation):
+    logger.warning(f'{store_type} does not implement {batched_operation.value!r}; running one {single_operation.value!r} query per start node')
+
 
 class TraversalBasedBaseRetriever(BaseRetriever):
     """
@@ -143,6 +151,69 @@ class TraversalBasedBaseRetriever(BaseRetriever):
         self.entity_contexts:EntityContexts = entity_contexts or EntityContexts()
         self.filter_config = filter_config or FilterConfig()
         
+    def _statement_ids_by_node(self,
+                               node_ids:List[str],
+                               comment:str,
+                               match:str,
+                               node_id_property:str,
+                               batched_operation:GraphQueryOperation,
+                               single_operation:GraphQueryOperation) -> List[str]:
+        """
+        Returns the distinct ids of the statements that `match` reaches from the given
+        start nodes, with at most `intermediate_limit` statements per node. A single
+        id string counts as a list of one.
+
+        `match` binds each statement to `l` and each start node to the variable named
+        in `node_id_property`, such as `c` in `c.chunkId`. One query covers all the
+        nodes. A graph store that raises `NotImplementedError` for `batched_operation`
+        gets one `single_operation` query per node instead.
+        """
+        if isinstance(node_ids, str):
+            node_ids = [node_ids]
+        if not node_ids:
+            return []
+
+        node = node_id_property.split('.')[0]
+        node_id = self.graph_store.node_id(node_id_property)
+        statement_id = self.graph_store.node_id('l.statementId')
+        limit = self.args.intermediate_limit
+
+        batched_query = f'''{comment}
+        {match}
+        WHERE {node_id} IN $nodeIds
+        WITH {node}, collect(DISTINCT {statement_id})[..$statementLimit] AS statementIds
+        UNWIND statementIds AS l
+        RETURN {node_id} AS nodeId, l
+        '''
+
+        try:
+            results = self.graph_store.execute_query(
+                batched_query,
+                {'nodeIds': node_ids, 'statementLimit': limit},
+                operation=batched_operation
+            )
+        except GraphQueryError as e:
+            if not isinstance(e.__cause__, NotImplementedError):
+                raise
+            _warn_per_node_fallback(type(self.graph_store).__name__, batched_operation, single_operation)
+            single_query = f'''{comment}
+            {match}
+            WHERE {node_id} = $nodeId
+            RETURN DISTINCT {statement_id} AS l LIMIT $statementLimit
+            '''
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.args.num_workers) as executor:
+                per_node = executor.map(
+                    lambda start_node_id: self.graph_store.execute_query(
+                        single_query,
+                        {'nodeId': start_node_id, 'statementLimit': limit},
+                        operation=single_operation
+                    ),
+                    node_ids
+                )
+                results = [row for rows in per_node for row in rows]
+
+        return list(dict.fromkeys(r['l'] for r in results))
+
     def get_statements_by_topic_and_source(self, statement_ids):
 
         statements_params = {
@@ -156,9 +227,9 @@ class TraversalBasedBaseRetriever(BaseRetriever):
 
         statements_cypher = f'''
         // get statements grouped by topic and source
-        MATCH (t)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)   
-              -[:`__MENTIONED_IN__`]->(c)
-              -[:`__EXTRACTED_FROM__`]->(s)
+        MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)
+              -[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
+              -[:`__EXTRACTED_FROM__`]->(s:`__Source__`)
         WHERE {self.graph_store.node_id("l.statementId")} in $statementIds
         WITH {{ 
                 sourceId: {self.graph_store.node_id("s.sourceId")}, 
@@ -195,7 +266,7 @@ class TraversalBasedBaseRetriever(BaseRetriever):
         statements_results =  self.graph_store.execute_query(statements_cypher, statements_params, operation=GraphQueryOperation.GET_STATEMENTS)
     
         statement_facts_cypher = f'''// get facts for statements
-        MATCH (f)-[:`__SUPPORTS__`]->(l:`__Statement__`)
+        MATCH (f:`__Fact__`)-[:`__SUPPORTS__`]->(l:`__Statement__`)
         WHERE {self.graph_store.node_id("l.statementId")} in $statementIds
         RETURN {self.graph_store.node_id("l.statementId")} AS statementId, collect(distinct f.value) AS facts'''
 

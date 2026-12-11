@@ -74,8 +74,8 @@ def test_domain_entity_insert_uses_batch_params_shape():
         include_local_entities=False,
     )
 
-    # The domain-entity query is the one carrying the awsqid comment.
-    domain_batches = {q: p for q, p in batch_client.batches.items() if 'awsqid' in q}
+    # The domain-entity query is the one with the SET e label clause.
+    domain_batches = {q: p for q, p in batch_client.batches.items() if ' SET e :`' in q}
     assert domain_batches, 'expected a domain-entity query to be queued'
 
     query, params = next(iter(domain_batches.items()))

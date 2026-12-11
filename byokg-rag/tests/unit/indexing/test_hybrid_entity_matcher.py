@@ -224,16 +224,15 @@ class _CountingEmbedding(HashingEmbedding):
 
 class TestOneNodeSet:
     def test_a_node_the_fuzzy_index_lacks_is_never_a_dense_candidate(self):
-        from graphrag_toolkit.byokg_rag.graphstore.graphstore import LocalKGStore
-        graph = {'Pat LaFontaine': {'award received': {'triplets': [
-            ['Pat LaFontaine', 'award received', 'Bill Masterton Memorial Trophy']]}}}
-        store = LocalKGStore(graph)
-        assert store.nodes() == ['Pat LaFontaine'], 'precondition: nodes() lists sources only'
+        # A store may list only source nodes (older LocalKGStore) or destinations too (newer);
+        # the matcher is given its own node list, so the test does not depend on which.
+        triplets = [('Pat LaFontaine', 'award received', 'Bill Masterton Memorial Trophy')]
+        fuzzy_nodes = ['Pat LaFontaine']
         emb = HashingEmbedding()
         # The table embeds every named node, the trophy (a destination only) included.
-        table = GraphEmbeddings.build(store.get_triplets(), emb, extra_nodes=store.nodes()).nodes
+        table = GraphEmbeddings.build(triplets, emb, extra_nodes=fuzzy_nodes).nodes
         assert 'Bill Masterton Memorial Trophy' in table.texts
-        matcher = HybridEntityMatcher.from_nodes(store.nodes(), emb, table)
+        matcher = HybridEntityMatcher.from_nodes(fuzzy_nodes, emb, table)
         assert matcher._dense_candidates(['Bill Masterton Memorial Trophy'], 5) == [['Pat LaFontaine']]
         ids = [h['document_id'] for h in matcher.retrieve(['Bill Masterton Memorial Trophy'], topk=3)['hits']]
         assert ids == ['Pat LaFontaine']

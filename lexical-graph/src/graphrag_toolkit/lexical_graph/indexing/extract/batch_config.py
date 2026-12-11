@@ -26,7 +26,9 @@ class BatchConfig:
             configuration of the batch processing.
         security_group_ids (List[str]): List of security group IDs applied to the
             batch processing tasks.
-        max_batch_size (int): Maximum size of a single batch. Default is 25000.
+        max_batch_size (int): Maximum number of records (chunks) in a single
+            batch job. Default is 3000. Smaller jobs run for less of
+            Bedrock's default 24-hour job window.
         max_num_concurrent_batches (int): Maximum number of concurrent batches
             allowed. Default is 3.
         auto_tune (bool): When True, enables auto-tuning batch extraction. The
@@ -44,7 +46,7 @@ class BatchConfig:
     s3_encryption_key_id:Optional[str]=None
     subnet_ids:List[str] = field(default_factory=list)
     security_group_ids:List[str] = field(default_factory=list)
-    max_batch_size:int=25000
+    max_batch_size:int=3000
     max_num_concurrent_batches:int=3
     delete_on_success:bool=True
     auto_tune:bool=False
