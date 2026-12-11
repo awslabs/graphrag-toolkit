@@ -75,6 +75,16 @@ Use `headers={'Authorization': 'Bearer ...'}` for bearer-token endpoints. Avoid
 putting credentials directly in a URL when the URL may be logged by surrounding
 application code.
 
+Use an `https://` endpoint whenever credentials are set. The graph store logs a
+warning when Basic credentials, URL credentials or a credential header go to an
+`http://` endpoint on a host other than `localhost` or a loopback address. A
+credential header is any header other than `Accept`, `Accept-Charset`,
+`Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Type` and
+`User-Agent`. `repr()`, `str()`, `model_dump()` and `model_dump_json()` mask
+credential header values and any user info in the endpoint URLs. Building a
+store from `model_dump()` output raises a `ValueError` that names each masked
+value; supply those headers and credentials again.
+
 ## Amazon Neptune with IAM
 
 IAM authentication changes only the transport. The RDF model, operations, and

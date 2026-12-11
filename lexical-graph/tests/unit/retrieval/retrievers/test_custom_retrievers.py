@@ -348,6 +348,76 @@ class TestDefaultBehaviorUnchanged:
         assert 'my_opt' in message and 'reranker' in message
         assert 'secret-value' not in message and 'other-secret' not in message
 
+    def test_reserved_key_added_after_construction_raises_when_built(self):
+        wr = WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'my_opt': 1})
+        composite, *_ = _composite([wr])
+        wr.retriever_kwargs['max_search_results'] = 99
+        with pytest.raises(ValueError, match='max_search_results'):
+            composite._get_search_results_for_query(QueryBundle('q'))
+        assert _Custom.instances == []
+
+        del wr.retriever_kwargs['max_search_results']
+        wr.retriever_kwargs['processor_args'] = object()
+        with pytest.raises(ValueError, match='processor_args'):
+            composite._get_search_results_for_query(QueryBundle('q'))
+        assert _Custom.instances == []
+
+    def test_instance_replaced_by_class_after_construction_is_checked(self):
+        wr = WeightedTraversalBasedRetriever(
+            retriever=MagicMock(spec=TraversalBasedBaseRetriever), retriever_kwargs={'graph_store': 1}
+        )
+        wr.retriever = _Custom
+        composite, *_ = _composite([wr])
+        with pytest.raises(ValueError, match='graph_store'):
+            composite._get_search_results_for_query(QueryBundle('q'))
+        assert _Custom.instances == []
+
+    def test_valid_kwargs_still_apply_at_build_time(self):
+        wr = WeightedTraversalBasedRetriever(retriever=_Custom)
+        wr.retriever_kwargs['my_opt'] = 'late'
+        composite, *_ = _composite([wr])
+        composite._get_search_results_for_query(QueryBundle('q'))
+        assert _Custom.instances[0].my_opt == 'late'
+
+    def test_error_names_keys_without_repeating_reasons(self):
+        with pytest.raises(ValueError) as excinfo:
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'processor_args': 1})
+        message = str(excinfo.value)
+        assert "['processor_args']" in message and 'composite sets' in message
+        assert 'tenant' not in message and 'weighted limit' not in message
+
+    def _unknown_warnings(self, caplog):
+        return [r for r in caplog.records if r.levelno == logging.WARNING and r.name == _COMPOSITE_MODULE]
+
+    def test_unknown_key_warns_once_naming_key_not_value(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=_COMPOSITE_MODULE):
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'rerankr': 'secret-model'})
+        warnings = self._unknown_warnings(caplog)
+        assert len(warnings) == 1
+        assert 'rerankr' in warnings[0].getMessage() and 'secret-model' not in warnings[0].getMessage()
+
+    def test_known_keys_do_not_warn(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=_COMPOSITE_MODULE):
+            WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'reranker': 'model', 'my_opt': 1})
+        assert self._unknown_warnings(caplog) == []
+
+    def test_class_with_var_kwargs_still_warns_for_unknown_key(self, caplog):
+        class Loose(TraversalBasedBaseRetriever):
+            def __init__(self, graph_store, vector_store, **kwargs):
+                super().__init__(graph_store, vector_store, **kwargs)
+
+        with caplog.at_level(logging.WARNING, logger=_COMPOSITE_MODULE):
+            WeightedTraversalBasedRetriever(retriever=Loose, retriever_kwargs={'nope': 1, 'vss_top_k': 3})
+        warnings = self._unknown_warnings(caplog)
+        assert len(warnings) == 1 and 'nope' in warnings[0].getMessage() and 'vss_top_k' not in warnings[0].getMessage()
+
+    def test_uninspectable_target_does_not_crash_or_warn(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=_COMPOSITE_MODULE):
+            with patch(f'{_COMPOSITE_MODULE}.inspect.signature', side_effect=ValueError):
+                wr = WeightedTraversalBasedRetriever(retriever=_Custom, retriever_kwargs={'rerankr': 1})
+        assert wr.retriever_kwargs == {'rerankr': 1}
+        assert self._unknown_warnings(caplog) == []
+
     def test_instance_form_without_kwargs_does_not_warn(self, caplog):
         with caplog.at_level(logging.WARNING, logger=_COMPOSITE_MODULE):
             WeightedTraversalBasedRetriever(retriever=MagicMock(spec=TraversalBasedBaseRetriever))
