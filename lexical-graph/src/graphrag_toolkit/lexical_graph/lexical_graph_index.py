@@ -33,6 +33,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import Ext
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.extract.pipeline_builder import PipelineBuilder
 from graphrag_toolkit.lexical_graph.indexing.extract.stages.schema_filter_stage import SchemaFilterStage
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import ClearExtractionStatus
 from graphrag_toolkit.lexical_graph.indexing.build import BuildPipeline
 from graphrag_toolkit.lexical_graph.indexing.build import VectorIndexing
 from graphrag_toolkit.lexical_graph.indexing.build import GraphConstruction
@@ -500,6 +501,8 @@ class LexicalGraphIndex():
             if (schema and schema.strict and TOPICS_KEY in builder.available_keys
                     and not LexicalGraphIndex._has_schema_filter(builder.stages)):
                 builder.add(SchemaFilterStage(schema=schema))
+            # A status key in a document's own metadata would read as a failed extraction
+            components.append(ClearExtractionStatus())
             components.extend(builder.build())
             logger.info(
                 'Custom extraction pipeline: %s',

@@ -7,7 +7,6 @@ isolation), under both the real-time (synchronous, in-process) path and the
 Bedrock batch/auto-tuned path, with the same per-document isolation holding
 in both."""
 
-import pytest
 from llama_index.core.llms import MockLLM
 from llama_index.core.schema import Document
 
@@ -131,27 +130,3 @@ class TestCustomExtractionPipelineBatchRouting:
 
         assert pipeline._batch_config is not None
         assert pipeline._batch_config.bucket_name == 'test-bucket'
-
-    @pytest.mark.skip(
-        reason='Undecided: reject or support mixing a Batch*Stage with a '
-               'synchronous CustomExtractionStage/FallbackExtractionStage in one '
-               'from_stages([...]) list. Un-skip once the behavior is chosen.'
-    )
-    def test_mixing_a_batch_stage_and_a_sync_custom_stage_is_rejected_at_build_time(self):
-        """Proposed decision: mixing a Batch*Stage and
-        a synchronous CustomExtractionStage/FallbackExtractionStage in one
-        from_stages([...]) list is not a supported combination today -
-        PipelineBuilder has no concept of batch-compatible vs. sync-only
-        stages, so a custom pipeline that wires both must not silently
-        pretend to work. Reject it explicitly at build time instead.
-        """
-        batch_stage = BatchLLMPropositionStage(batch_config=self._batch_config(), llm=MockLLM())
-        custom_stage = CustomExtractionStage(
-            extractor_fn=in_house_ner, input_keys=batch_stage.output_keys(), output_keys=['entities']
-        )
-
-        builder = PipelineBuilder()
-        builder.add(batch_stage)
-
-        with pytest.raises(ValueError, match='(?i)batch'):
-            builder.add(custom_stage)

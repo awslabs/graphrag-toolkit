@@ -419,4 +419,77 @@ class TestFallbackExtractionStageSchema:
         chain = FallbackExtractionStage(chain=[topics, SchemaFilterStage(schema=schema)])
         config = ExtractionConfig.from_stages(stages=[chain], schema=schema)
         (_, components) = LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=config))
-        assert [type(c).__name__ for c in components[1:]] == ['FallbackExtractionTransform']
+        assert [type(c).__name__ for c in components[1:]] == ['ClearExtractionStatus', 'FallbackExtractionTransform']
+
+
+class TestFallbackExtractionStageQuarantine:
+
+    def test_a_node_that_arrives_failed_runs_no_stage(self):
+        """A node that arrives failed must be quarantined without being passed to any stage."""
+        seen = []
+
+        def record(n):
+            seen.append(n.text)
+            return {'out': 'x'}
+
+        arrived = node('a')
+        arrived.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
+        stage = FallbackExtractionStage(chain=[CustomExtractionStage(extractor_fn=record, output_keys=['out'])])
+        results = stage.as_transform()([arrived, node('b')])
+        assert seen == ['b']
+        assert [n.metadata.get(EXTRACTION_STATUS_KEY) for n in results] == [EXTRACTION_STATUS_QUARANTINED, None]
+
+    def test_one_warning_reports_the_quarantined_count_and_first_error_type(self, caplog):
+        """A run that quarantines nodes must log one warning with the count and the first error type."""
+        import logging
+
+        stage = FallbackExtractionStage(chain=[CustomExtractionStage(extractor_fn=fails_for({'a', 'b'}, 'p'), output_keys=['out'])])
+        with caplog.at_level(logging.WARNING):
+            stage.as_transform()([node('a'), node('b'), node('c')])
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and 'quarantined' in r.getMessage()]
+        assert len(warnings) == 1
+        assert '2 of 3' in warnings[0] and 'RuntimeError' in warnings[0]
+
+    def test_a_run_with_no_quarantined_node_logs_no_summary(self, caplog):
+        """A run where every node succeeds must not log the quarantine warning."""
+        stage = FallbackExtractionStage(chain=[CustomExtractionStage(extractor_fn=always_succeeds('p'), output_keys=['out'])])
+        stage.as_transform()([node('a')])
+        assert 'quarantined' not in caplog.text
+
+    def test_a_raising_transform_records_a_truncated_error(self):
+        """An exception from a wrapped transform must be recorded as its type and a truncated message."""
+        document_text = 'confidential ' * 50
+
+        class Raises:
+            def __call__(self, nodes, **kwargs):
+                raise ValueError(document_text)
+
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.fallback_extraction_stage import FallbackExtractionTransform
+        [result] = FallbackExtractionTransform(transforms=[Raises()])([node('a')])
+        error = result.metadata[EXTRACTION_ERROR_KEY]
+        assert error.startswith('ValueError: confidential') and len(error) < 150
+
+
+class TestExtractionStatusKeys:
+
+    def test_the_status_keys_are_namespaced(self):
+        """The status keys must use the toolkit's aws::graph:: namespace."""
+        assert EXTRACTION_STATUS_KEY.startswith('aws::graph::')
+        assert EXTRACTION_ERROR_KEY.startswith('aws::graph::')
+
+    def test_custom_stages_clear_a_status_the_document_carried_in(self):
+        """A status key a document brought in its own metadata must be removed before the first stage."""
+        from unittest.mock import Mock
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import ExtractionConfig, IndexingConfig, LexicalGraphIndex
+
+        stage = CustomExtractionStage(extractor_fn=always_succeeds('p'), output_keys=['out'])
+        config = IndexingConfig(chunking=None, extraction=ExtractionConfig.from_stages(stages=[stage]))
+        (_, components) = LexicalGraphIndex._configure_extraction_pipeline(Mock(), config)
+        doc = node('a')
+        doc.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
+        doc.metadata[EXTRACTION_ERROR_KEY] = 'from the source'
+        nodes = [doc]
+        for component in components:
+            nodes = component(nodes)
+        assert EXTRACTION_STATUS_KEY not in nodes[0].metadata and EXTRACTION_ERROR_KEY not in nodes[0].metadata
+        assert nodes[0].metadata['out'] == 'p:a'
