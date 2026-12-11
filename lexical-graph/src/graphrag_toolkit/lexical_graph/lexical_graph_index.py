@@ -20,7 +20,7 @@ from graphrag_toolkit.lexical_graph.storage.vector import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.indexing.extract import BatchConfig
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler
 from graphrag_toolkit.lexical_graph.indexing import sink
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS
 from graphrag_toolkit.lexical_graph.indexing.extract import PREFERRED_VALUES_PROVIDER_TYPE, default_preferred_values
 from graphrag_toolkit.lexical_graph.indexing.extract import LLMPropositionExtractor, BatchLLMPropositionExtractorSync
 from graphrag_toolkit.lexical_graph.indexing.extract import TopicExtractor, BatchTopicExtractorSync
@@ -29,6 +29,10 @@ from graphrag_toolkit.lexical_graph.indexing.extract import InferClassifications
 from graphrag_toolkit.lexical_graph.indexing.extract import RunPlanStore
 from graphrag_toolkit.lexical_graph.indexing.extract import OntologyType, to_ontology_config
 from graphrag_toolkit.lexical_graph.indexing.extract import OntologyFilter
+from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import ExtractionStage
+from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
+from graphrag_toolkit.lexical_graph.indexing.extract.pipeline_builder import PipelineBuilder
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.schema_filter_stage import SchemaFilterStage
 from graphrag_toolkit.lexical_graph.indexing.build import BuildPipeline
 from graphrag_toolkit.lexical_graph.indexing.build import VectorIndexing
 from graphrag_toolkit.lexical_graph.indexing.build import GraphConstruction
@@ -73,6 +77,9 @@ class ExtractionConfig():
     processes such as proposition extraction, entity classification inference,
     and topic or metadata filtering. It provides flexibility in customizing
     the extraction behavior and prompts to tailor it to specific use cases.
+
+    For custom composable pipelines, use the ExtractionConfig.from_stages()
+    class method instead of the constructor.
 
     Attributes:
         enable_proposition_extraction (bool): Determines whether proposition
@@ -130,6 +137,8 @@ class ExtractionConfig():
         self.extract_propositions_prompt_template = extract_propositions_prompt_template
         self.extract_topics_prompt_template = extract_topics_prompt_template
         self.extraction_filters = FilterConfig(extraction_filters)
+        self.stages = None
+        self.schema = None
         if extraction_llm is not None:
             self.extraction_llm = extraction_llm if isinstance(extraction_llm, LLMCache) else GraphRAGConfig.to_llm(extraction_llm)
         else:
@@ -139,6 +148,28 @@ class ExtractionConfig():
 
         if self.ontology is not None:
             self._validate_ontology_combination()
+
+    @classmethod
+    def from_stages(cls, stages: List['ExtractionStage'], schema: Optional['ExtractionSchema'] = None):
+        """Create config with a custom composable extraction pipeline.
+
+        When using custom stages, configure extraction behavior (LLM, prompts,
+        classifications) directly on the stage instances.
+
+        Args:
+            stages: Ordered list of ExtractionStage instances defining the pipeline.
+            schema: Optional ExtractionSchema for type constraints and filtering. With
+                `strict=True`, a SchemaFilterStage is added after the last stage unless
+                `stages` already has one. The schema is set on the stage instances, so
+                build new stages for each config rather than reusing them.
+
+        Returns:
+            ExtractionConfig configured for custom pipeline execution.
+        """
+        config = cls()
+        config.stages = stages
+        config.schema = schema
+        return config
 
     def _validate_ontology_combination(self):
         """Reject the one ontology/inference combination that has no coherent reading.
@@ -377,6 +408,28 @@ class LexicalGraphIndex():
         # Backend bootstrap (for example index creation) is part of object lifecycle; fail fast if unavailable.
         self.graph_store.init()
 
+    @staticmethod
+    def _settings_ignored_by_stages(extraction:ExtractionConfig, batch_config:Optional[BatchConfig]=None) -> List[str]:
+        """Names of extraction settings a user set that the custom stages path does not apply."""
+        ignored = []
+        if batch_config is not None:
+            ignored.append('batch_config')
+        if extraction.preferred_entity_classifications_provided and extraction.preferred_entity_classifications:
+            ignored.append('preferred_entity_classifications')
+        if extraction.preferred_topics:
+            ignored.append('preferred_topics')
+        if extraction.infer_entity_classifications:
+            ignored.append('infer_entity_classifications')
+        if not extraction.enable_proposition_extraction:
+            ignored.append('enable_proposition_extraction')
+        if extraction.extract_propositions_prompt_template is not None:
+            ignored.append('extract_propositions_prompt_template')
+        if extraction.extract_topics_prompt_template is not None:
+            ignored.append('extract_topics_prompt_template')
+        if extraction.extraction_llm is not None:
+            ignored.append('extraction_llm')
+        return ignored
+
     def _configure_extraction_pipeline(self, config: IndexingConfig):
         """
         Configures and initializes the extraction pipeline based on the given configuration settings. This method
@@ -415,6 +468,36 @@ class LexicalGraphIndex():
         if config.chunking:
             for c in config.chunking:
                 components.append(c)
+
+        # If custom stages are provided, use PipelineBuilder
+        if config.extraction.stages is not None:
+            if config.extraction.ontology is not None:
+                raise ValueError(
+                    'An ontology cannot be combined with custom extraction stages: the stages '
+                    'path does not apply it. Remove the ontology, or remove the stages to use it.'
+                )
+            ignored = LexicalGraphIndex._settings_ignored_by_stages(config.extraction, config.batch_config)
+            if ignored:
+                raise ValueError(
+                    f'Custom extraction stages do not apply {", ".join(ignored)}. Configure '
+                    'these on the stage instances instead, or remove the stages to use them.'
+                )
+            schema = config.extraction.schema
+            builder = PipelineBuilder()
+            for stage in config.extraction.stages:
+                if schema:
+                    stage.with_schema(schema)
+                builder.add(stage)
+            # A strict schema filters the topics even when the stage list has no SchemaFilterStage
+            if (schema and schema.strict and TOPICS_KEY in builder.available_keys
+                    and not any(isinstance(s, SchemaFilterStage) for s in builder.stages)):
+                builder.add(SchemaFilterStage(schema=schema))
+            components.extend(builder.build())
+            logger.info(
+                'Custom extraction pipeline: %s',
+                ' → '.join(type(s).__name__ for s in builder.stages)
+            )
+            return (pre_processors, components)
 
         # Rendered once, here in the parent process, and handed to the extractors
         # as a plain string. Rendering reads the rdflib graph, which does not

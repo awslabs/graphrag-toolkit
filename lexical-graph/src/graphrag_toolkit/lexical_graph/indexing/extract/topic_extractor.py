@@ -11,7 +11,7 @@ from graphrag_toolkit.lexical_graph.indexing.utils.topic_utils import parse_extr
 from graphrag_toolkit.lexical_graph.indexing.extract.preferred_values import PreferredValuesProvider, default_preferred_values
 from graphrag_toolkit.lexical_graph.indexing.model import TopicCollection
 from graphrag_toolkit.lexical_graph.indexing.constants import TOPICS_KEY
-from graphrag_toolkit.lexical_graph.indexing.prompts import EXTRACT_TOPICS_PROMPT, with_ontology_constraints
+from graphrag_toolkit.lexical_graph.indexing.prompts import EXTRACT_TOPICS_PROMPT, with_ontology_constraints, with_schema_constraints
 from graphrag_toolkit.lexical_graph.indexing.extract.progress import run_jobs_with_progress
 from graphrag_toolkit.lexical_graph.utils.arg_utils import coalesce
 
@@ -38,6 +38,11 @@ class TopicExtractor(BaseExtractor):
 
     entity_classification_provider:PreferredValuesProvider = Field(
         description='Entity classification provider'
+    )
+
+    schema_constraints: str = Field(
+        default='',
+        description='Schema constraints to inject into the prompt'
     )
 
     topic_provider:PreferredValuesProvider = Field(
@@ -71,7 +76,8 @@ class TopicExtractor(BaseExtractor):
                  num_workers:Optional[int]=None,
                  entity_classification_provider=None,
                  topic_provider=None,
-                 ontology_constraints:str=''
+                 ontology_constraints:str='',
+                 schema_constraints:str=''
                  ):
         """
         Initializes the instance with the provided or default parameters to facilitate
@@ -112,7 +118,8 @@ class TopicExtractor(BaseExtractor):
             num_workers=num_workers,
             entity_classification_provider=entity_classification_provider or default_preferred_values([]),
             topic_provider=topic_provider or default_preferred_values([]),
-            ontology_constraints=ontology_constraints
+            ontology_constraints=ontology_constraints,
+            schema_constraints=schema_constraints
         )
 
         logger.debug(f'Prompt template: {self.prompt_template}')
@@ -218,7 +225,10 @@ class TopicExtractor(BaseExtractor):
         def blocking_llm_call():
             return self.llm.predict(
                 PromptTemplate(
-                    template=with_ontology_constraints(self.prompt_template, self.ontology_constraints)
+                    template=with_schema_constraints(
+                        with_ontology_constraints(self.prompt_template, self.ontology_constraints),
+                        self.schema_constraints,
+                    )
                 ),
                 text=text,
                 preferred_entity_classifications=format_list(preferred_entity_classifications),

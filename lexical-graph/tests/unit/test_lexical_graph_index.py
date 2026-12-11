@@ -12,6 +12,11 @@ from llama_index.llms.bedrock_converse import BedrockConverse
 from graphrag_toolkit.lexical_graph import ExtractionConfig
 from graphrag_toolkit.lexical_graph.lexical_graph_index import LexicalGraphIndex
 from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCache
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
+from graphrag_toolkit.lexical_graph.indexing.extract import (
+    ExtractionStage, ExtractionSchema, EntityTypeConfig,
+    LLMPropositionStage, LLMTopicExtractionStage
+)
 
 class TestExtractionConfig:
 
@@ -45,6 +50,260 @@ class TestExtractionConfig:
         )
 
         assert extraction_config.extraction_llm == llm_cache
+
+    def test_default_config_has_no_stages(self):
+        config = ExtractionConfig()
+        assert config.stages is None
+        assert config.schema is None
+
+    def test_from_stages_creates_config_with_stages(self):
+        stages = [LLMPropositionStage(), LLMTopicExtractionStage()]
+        config = ExtractionConfig.from_stages(stages=stages)
+        assert config.stages == stages
+        assert config.schema is None
+        assert config.extraction_llm is None
+
+    def test_from_stages_with_schema(self):
+        stages = [LLMPropositionStage(), LLMTopicExtractionStage()]
+        schema = ExtractionSchema(
+            entity_types={'Person': EntityTypeConfig(description='A person')},
+            strict=True,
+        )
+        config = ExtractionConfig.from_stages(stages=stages, schema=schema)
+        assert config.stages == stages
+        assert config.schema == schema
+        assert config.schema.strict is True
+
+class TestCustomPipelineIntegration:
+
+    def test_from_stages_produces_chunking_plus_stage_transforms(self):
+        """Verify custom stages path includes chunking and stage transforms."""
+        from graphrag_toolkit.lexical_graph.indexing.extract import SchemaFilterStage
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+        from llama_index.core.node_parser import SentenceSplitter
+
+        schema = ExtractionSchema(
+            entity_types={'Person': EntityTypeConfig(description='A person')},
+            strict=True,
+        )
+        extraction_config = ExtractionConfig.from_stages(
+            stages=[LLMPropositionStage(), LLMTopicExtractionStage(), SchemaFilterStage(schema=schema)],
+            schema=schema,
+        )
+        indexing_config = IndexingConfig(extraction=extraction_config)
+
+        graph_store = Mock()
+        vector_store = Mock()
+
+        with (
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.GraphStoreFactory.for_graph_store',
+                return_value=graph_store,
+            ),
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.MultiTenantGraphStore.wrap',
+                return_value=graph_store,
+            ),
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.VectorStoreFactory.for_vector_store',
+                return_value=vector_store,
+            ),
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.MultiTenantVectorStore.wrap',
+                return_value=vector_store,
+            ),
+            patch.object(LexicalGraphIndex, '_configure_extraction_pipeline', return_value=([], [])),
+        ):
+            index = LexicalGraphIndex(graph_store, vector_store)
+
+        # Call the real method directly
+        (pre_processors, components) = LexicalGraphIndex._configure_extraction_pipeline(index, indexing_config)
+
+        # Chunking should be first (default SentenceSplitter)
+        assert isinstance(components[0], SentenceSplitter)
+        # 3 stage transforms after chunking
+        assert len(components) == 4
+        assert len(pre_processors) == 0
+
+    def test_from_stages_schema_injected_into_topic_stage(self):
+        """Verify schema is auto-injected into LLMTopicExtractionStage."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        schema = ExtractionSchema(
+            entity_types={'Person': EntityTypeConfig(description='A human being')},
+        )
+        topic_stage = LLMTopicExtractionStage()
+        assert topic_stage._schema is None
+
+        extraction_config = ExtractionConfig.from_stages(
+            stages=[LLMPropositionStage(), topic_stage],
+            schema=schema,
+        )
+        indexing_config = IndexingConfig(extraction=extraction_config)
+
+        graph_store = Mock()
+        vector_store = Mock()
+
+        with (
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.GraphStoreFactory.for_graph_store',
+                return_value=graph_store,
+            ),
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.MultiTenantGraphStore.wrap',
+                return_value=graph_store,
+            ),
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.VectorStoreFactory.for_vector_store',
+                return_value=vector_store,
+            ),
+            patch(
+                'graphrag_toolkit.lexical_graph.lexical_graph_index.MultiTenantVectorStore.wrap',
+                return_value=vector_store,
+            ),
+            patch.object(LexicalGraphIndex, '_configure_extraction_pipeline', return_value=([], [])),
+        ):
+            index = LexicalGraphIndex(graph_store, vector_store)
+
+        # Call the real method directly
+        LexicalGraphIndex._configure_extraction_pipeline(index, indexing_config)
+
+        # Schema should be injected into the topic stage
+        assert topic_stage._schema == schema
+
+    def test_from_stages_schema_injected_into_batch_topic_stage(self):
+        """The pipeline schema must reach a BatchTopicExtractionStage as well as the LLM topic stage."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.batch_stages import BatchTopicExtractionStage
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()})
+        batch_stage = BatchTopicExtractionStage(batch_config=Mock())
+        extraction_config = ExtractionConfig.from_stages(
+            stages=[LLMPropositionStage(), batch_stage],
+            schema=schema,
+        )
+
+        with patch('graphrag_toolkit.lexical_graph.lexical_graph_index.PipelineBuilder'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+        assert batch_stage._schema is schema
+
+    @pytest.mark.parametrize('setting, value', [
+        ('preferred_entity_classifications', ['Company']),
+        ('preferred_topics', ['Hiring']),
+        ('infer_entity_classifications', True),
+        ('enable_proposition_extraction', False),
+        ('extract_propositions_prompt_template', 'propositions {text}'),
+        ('extract_topics_prompt_template', 'topics {text}'),
+        ('extraction_llm', 'anthropic.claude-test'),
+    ])
+    def test_from_stages_refuses_settings_the_stages_ignore(self, setting, value):
+        """A config with custom stages must refuse an extraction setting the stages path would ignore."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        with patch('graphrag_toolkit.lexical_graph.lexical_graph_index.GraphRAGConfig.to_llm', return_value=Mock()):
+            extraction_config = ExtractionConfig(**{setting: value})
+        extraction_config.stages = [LLMPropositionStage(), LLMTopicExtractionStage()]
+
+        with pytest.raises(ValueError, match=setting):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+    def test_from_stages_refuses_a_batch_config(self):
+        """A config with custom stages must refuse a batch_config, which only the batch stages apply."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig.from_stages(stages=[LLMPropositionStage(), LLMTopicExtractionStage()])
+        with pytest.raises(ValueError, match='batch_config'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config, batch_config=Mock()))
+
+    def test_from_stages_with_no_stages_is_refused(self):
+        """An empty stage list must be refused rather than fall back to the default pipeline."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig.from_stages(stages=[])
+        with pytest.raises(ValueError, match='no stages'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+    def test_from_stages_defaults_are_accepted(self):
+        """ExtractionConfig.from_stages must not trip the ignored-settings check."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig.from_stages(stages=[LLMPropositionStage(), LLMTopicExtractionStage()])
+        with patch('graphrag_toolkit.lexical_graph.lexical_graph_index.PipelineBuilder'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+    def test_from_stages_refuses_an_ontology(self, company_ontology):
+        """A config with custom stages must refuse an ontology rather than drop it."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig(ontology=company_ontology)
+        extraction_config.stages = [LLMPropositionStage(), LLMTopicExtractionStage()]
+
+        with pytest.raises(ValueError, match='ontology'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+
+class _KeysStage(ExtractionStage):
+    """Stage that only declares the keys it writes, so the pipeline builds without an LLM."""
+
+    def __init__(self, *output_keys):
+        self._output_keys = list(output_keys)
+
+    def input_keys(self):
+        return []
+
+    def output_keys(self):
+        return self._output_keys
+
+    def as_transform(self):
+        return Mock()
+
+
+class TestStrictSchemaAddsFilter:
+
+    def configure(self, stages, strict=True):
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=strict)
+        extraction_config = ExtractionConfig.from_stages(stages=stages, schema=schema)
+        (_, components) = LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+        return components
+
+    @staticmethod
+    def filters(components):
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.schema_filter_stage import SchemaFilter
+        return [c for c in components if isinstance(c, SchemaFilter)]
+
+    def test_strict_schema_adds_a_filter_after_the_stages(self):
+        """A strict schema must add a SchemaFilter after the last stage."""
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY)])
+        assert len(self.filters(components)) == 1
+        assert components[-1] is self.filters(components)[0]
+
+    def test_strict_schema_does_not_add_a_second_filter(self):
+        """A stage list that already has a SchemaFilterStage must keep that one only."""
+        from graphrag_toolkit.lexical_graph.indexing.extract import SchemaFilterStage
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=True)
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY), SchemaFilterStage(schema=schema)])
+        assert len(self.filters(components)) == 1
+
+    def test_non_strict_schema_adds_no_filter(self):
+        """A schema with strict=False must not add a SchemaFilter."""
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY)], strict=False)
+        assert self.filters(components) == []
+
+    def test_strict_schema_without_topics_adds_no_filter(self):
+        """A strict schema over stages that write no topics must not add a SchemaFilter."""
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY)])
+        assert self.filters(components) == []
+
+    def test_strict_schema_leaves_the_stage_list_unchanged(self):
+        """Adding the filter must not change the stage list the caller passed."""
+        stages = [_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY)]
+        self.configure(stages)
+        assert len(stages) == 2
+
 
 class TestLexicalGraphIndex:
 
