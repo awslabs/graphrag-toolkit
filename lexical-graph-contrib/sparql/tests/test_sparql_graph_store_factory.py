@@ -1,6 +1,8 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
+
 import pytest
 
 from graphrag_toolkit.lexical_graph.storage import GraphStoreFactory
@@ -209,3 +211,22 @@ def test_bearer_auth_ignores_basic_auth_environment(monkeypatch):
     store = _create('https://example.test/query', headers={'Authorization': 'Bearer token'})
     assert store.username is None
     assert store.password is None
+
+
+def test_sparql_factory_warns_on_basic_credentials_over_plain_http(caplog):
+    with caplog.at_level(logging.WARNING):
+        _create('http://alice:pw-secret@example.test/query')
+
+    warnings = [r.getMessage() for r in caplog.records if 'plain HTTP' in r.getMessage()]
+    assert len(warnings) == 1
+    assert 'pw-secret' not in warnings[0]
+
+
+def test_sparql_factory_masks_update_endpoint_credentials():
+    store = _create(
+        'https://example.test/query',
+        update_endpoint='https://svc:url-secret@example.test/update',
+    )
+
+    assert 'url-secret' not in repr(store)
+    assert 'url-secret' not in store.model_dump_json()

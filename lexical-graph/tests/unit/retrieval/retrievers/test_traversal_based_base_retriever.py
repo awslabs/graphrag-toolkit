@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from llama_index.core.schema import QueryBundle
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.retrieval.model import (
     EntityContexts,
@@ -26,6 +28,14 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_re
 )
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 from graphrag_toolkit.lexical_graph.storage.graph.graph_store import NodeId
+
+
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
 
 
 class _Concrete(TraversalBasedBaseRetriever):
@@ -284,3 +294,20 @@ class TestGetStatementsByTopicAndSource:
             retriever, store = _retriever()
 
         mock_factory.for_chunk_store.assert_called_once_with('s3://my-bucket/chunks', graph_store=store)
+
+
+class TestStatementQueryText:
+    def test_statements_and_facts_queries_label_every_node(self):
+        retriever, store = _retriever(intermediate_limit=20, query_limit=5)
+        store.execute_query.side_effect = [[], []]
+        retriever.get_statements_by_topic_and_source(['stmt-1'])
+        (statements_cypher, _), (facts_cypher, facts_params) = [c.args for c in store.execute_query.call_args_list]
+        assert (
+            'MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)\n'
+            '              -[:`__MENTIONED_IN__`]->(c:`__Chunk__`)\n'
+            '              -[:`__EXTRACTED_FROM__`]->(s:`__Source__`)'
+        ) in statements_cypher
+        assert 'MATCH (f:`__Fact__`)-[:`__SUPPORTS__`]->(l:`__Statement__`)' in facts_cypher
+        assert facts_params == {'statementIds': ['stmt-1']}
+        _assert_tenant_labels(statements_cypher, '__Topic__', '__Statement__', '__Chunk__', '__Source__')
+        _assert_tenant_labels(facts_cypher, '__Fact__', '__Statement__')

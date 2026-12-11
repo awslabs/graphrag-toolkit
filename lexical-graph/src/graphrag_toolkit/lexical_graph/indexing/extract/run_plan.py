@@ -28,7 +28,8 @@ PLAN_NAME = 'plan.json'
 # The worker count is not among them. Extraction clamps it to the host's core
 # count, so a restart on a smaller machine offers a smaller number through no
 # choice of the operator's. The recorded count is adopted instead, which is
-# what pinning it was for.
+# what pinning it was for. The batch job size is adopted the same way, so a
+# restart after the default changed cuts the jobs the first run cut.
 SPLIT_DECIDING = ('batch_size',)
 
 # Codes S3 and S3-compatible endpoints use when a conditional write loses.
@@ -44,6 +45,10 @@ class RunPlan:
     """
     What a run fixed before it submitted any work: the document order, the
     settings that divide them, and the configuration it ran under.
+
+    max_batch_size is the batch job size every batch extractor shared. It is
+    None when the run had no batch extractor, when its extractors differed, or
+    when the plan was written before job sizes were recorded.
     """
 
     run_id:str
@@ -51,6 +56,7 @@ class RunPlan:
     num_workers:int
     batch_size:int
     config:Dict[str, Any] = field(default_factory=dict)
+    max_batch_size:Optional[int] = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=4)

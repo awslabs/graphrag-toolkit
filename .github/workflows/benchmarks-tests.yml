@@ -10,11 +10,13 @@ on:
     branches: [main, 'v*.*.x']
     paths:
       - "benchmarks/**"
+      - "byokg-rag/**"
       - ".github/workflows/benchmarks-tests.yml"
   pull_request:
     branches: [main, 'v*.*.x']
     paths:
       - "benchmarks/**"
+      - "byokg-rag/**"
       - ".github/workflows/benchmarks-tests.yml"
 
 jobs:
@@ -31,24 +33,28 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Create virtual environment
         run: uv venv --seed .venv
 
       - name: Install dependencies
-        # The benchmarks import graphrag_toolkit, so lexical-graph and its
-        # requirements come first. Separate commands: requirements.txt opens
-        # with `--only-binary :all:`, which would block building the local
-        # package if combined.
+        # The benchmarks import graphrag_toolkit, so lexical-graph, byokg-rag and
+        # their requirements come first; without byokg-rag the BYOKG KGQA tests
+        # skip. Both requirements files resolve together: byokg-rag pins
+        # numpy<2, and installed one after the other it would downgrade numpy
+        # under lexical-graph's pandas. Separate commands for the local
+        # packages: the requirements.txt files open with `--only-binary :all:`,
+        # which would block building them if combined.
         env:
           # Copy instead of hardlink into the venv so bundled data files have
           # st_nlink=1; nltk's pathsec check refuses to open multiply-linked files.
           UV_LINK_MODE: copy
         run: |
           uv pip install --python .venv/bin/python \
-            -r lexical-graph/src/graphrag_toolkit/lexical_graph/requirements.txt
-          uv pip install --python .venv/bin/python -e ./lexical-graph
+            -r lexical-graph/src/graphrag_toolkit/lexical_graph/requirements.txt \
+            -r byokg-rag/src/graphrag_toolkit/byokg_rag/requirements.txt
+          uv pip install --python .venv/bin/python -e ./lexical-graph -e ./byokg-rag
           uv pip install --python .venv/bin/python -r benchmarks/requirements.txt
 
       - name: Run tests

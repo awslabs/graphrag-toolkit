@@ -458,6 +458,105 @@ class TestTheRecordsReachTheExtractorThatWritesThem:
         assert extractor.manifest_store is None
 
 
+class TestARestartSubmitsJobsOfTheRecordedSize:
+    """
+    A batch extractor cuts its nodes into jobs of max_batch_size, and a job's
+    partition id comes from the nodes in it. A restart must cut the same jobs
+    as the run it continues, or it matches none of them and pays for all again.
+    """
+
+    def _extractor(self, tmp_path, max_batch_size=3000):
+        llm = Mock(spec=LLMCache)
+        llm.llm = Mock(_get_all_kwargs=lambda: {})
+        llm.model = 'anthropic.claude-x'
+
+        return _BatchExtractor(
+            batch_config=BatchConfig(role_arn='arn:role', region='us-east-1', bucket_name='b', max_batch_size=max_batch_size),
+            llm=llm,
+            prompt_template='{text}',
+            batch_inference_dir=str(tmp_path),
+            description='topic',
+        )
+
+    def _store(self, recorded=None):
+        store = MagicMock()
+        store.manifest_store.return_value = MagicMock(name='manifest_store')
+        store.resolve.side_effect = lambda plan: recorded if recorded is not None else plan
+        return store
+
+    def _extract(self, components, store):
+        with patch(f'{PIPELINE}.multiprocessing.cpu_count', return_value=4):
+            pipeline = ExtractionPipeline(
+                components=components, batch_size=8, num_workers=4, run_id='run-1', run_plan_store=store
+            )
+        with patch(f'{PIPELINE}.run_pipeline', return_value=[]):
+            list(pipeline.extract([Document(text='a document', id_='doc-a')]))
+
+    def _recorded(self, max_batch_size):
+        return RunPlan(run_id='run-1', document_ids=[], num_workers=4, batch_size=8, max_batch_size=max_batch_size)
+
+    def test_the_plan_records_the_job_size(self, tmp_path):
+        store = self._store()
+
+        self._extract([self._extractor(tmp_path, 3000)], store)
+
+        assert store.resolve.call_args.args[0].max_batch_size == 3000
+
+    def test_a_run_without_a_batch_extractor_records_no_job_size(self):
+        store = self._store()
+
+        self._extract([], store)
+
+        assert store.resolve.call_args.args[0].max_batch_size is None
+
+    def test_extractors_with_different_job_sizes_record_none(self, tmp_path):
+        store = self._store()
+
+        self._extract([self._extractor(tmp_path, 3000), self._extractor(tmp_path, 5000)], store)
+
+        assert store.resolve.call_args.args[0].max_batch_size is None
+
+    def test_a_restart_uses_the_recorded_job_size(self, tmp_path):
+        extractor = self._extractor(tmp_path, 3000)
+
+        self._extract([extractor], self._store(self._recorded(25000)))
+
+        assert extractor.batch_config.max_batch_size == 25000
+
+    def test_every_extractor_takes_the_recorded_job_size(self, tmp_path):
+        first, second = self._extractor(tmp_path, 3000), self._extractor(tmp_path, 3000)
+
+        self._extract([first, second], self._store(self._recorded(25000)))
+
+        assert (first.batch_config.max_batch_size, second.batch_config.max_batch_size) == (25000, 25000)
+
+    def test_an_extractor_behind_a_checkpoint_takes_the_recorded_job_size(self, tmp_path):
+        extractor = self._extractor(tmp_path, 3000)
+        wrapped = CheckpointFilter(
+            checkpoint_name='cp', checkpoint_dir=str(tmp_path),
+            inner=extractor, tenant_id=TenantId()
+        )
+
+        self._extract([wrapped], self._store(self._recorded(25000)))
+
+        assert extractor.batch_config.max_batch_size == 25000
+
+    def test_the_callers_batch_config_is_left_as_it_was(self, tmp_path):
+        extractor = self._extractor(tmp_path, 3000)
+        callers_config = extractor.batch_config
+
+        self._extract([extractor], self._store(self._recorded(25000)))
+
+        assert callers_config.max_batch_size == 3000
+
+    def test_a_plan_with_no_recorded_job_size_keeps_the_configured_one(self, tmp_path):
+        extractor = self._extractor(tmp_path, 3000)
+
+        self._extract([extractor], self._store(self._recorded(None)))
+
+        assert extractor.batch_config.max_batch_size == 3000
+
+
 class TestTheRecordsAreRolledUpWhenTheRunEnds:
     """
     A finished run folds its partition records into one object so a restart

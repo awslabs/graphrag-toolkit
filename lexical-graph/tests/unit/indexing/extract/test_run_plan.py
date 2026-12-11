@@ -92,6 +92,14 @@ class TestARunWritesItsPlanBeforeSubmittingWork:
         written = _written(mock_s3)['p/c/_runs/run-1/plan.json']
         assert (written['num_workers'], written['batch_size']) == (8, 4)
 
+    def test_the_plan_records_the_job_size(self):
+        mock_s3 = _s3_holding()
+
+        _store().resolve(_plan(max_batch_size=3000), mock_s3)
+
+        written = _written(mock_s3)['p/c/_runs/run-1/plan.json']
+        assert written['max_batch_size'] == 3000
+
     def test_the_plan_records_the_configuration_it_ran_under(self):
         mock_s3 = _s3_holding()
 
@@ -273,6 +281,20 @@ class TestAPlanSurvivesWhatStorageDoesToIt:
 
         with pytest.raises(RunRecordError, match='num_workers'):
             _store().resolve(_plan(), _s3_holding(body=json.dumps(recorded)))
+
+    def test_a_plan_written_before_job_sizes_were_recorded_still_restarts(self):
+        body = json.dumps({'run_id': 'run-1', 'document_ids': ['doc-a'], 'num_workers': 8, 'batch_size': 4})
+
+        resolved = _store().resolve(_plan(document_ids=['doc-a'], max_batch_size=3000), _s3_holding(body=body))
+
+        assert resolved.max_batch_size is None
+
+    def test_a_changed_job_size_restarts_under_the_recorded_one(self):
+        mock_s3 = _s3_holding(_plan(max_batch_size=25000))
+
+        resolved = _store().resolve(_plan(max_batch_size=3000), mock_s3)
+
+        assert resolved.max_batch_size == 25000
 
     def test_a_plan_carrying_an_unknown_field_still_restarts(self, caplog):
         recorded = json.loads(_plan().to_json())

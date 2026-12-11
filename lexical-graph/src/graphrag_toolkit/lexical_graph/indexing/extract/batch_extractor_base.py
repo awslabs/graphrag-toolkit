@@ -4,7 +4,7 @@
 import logging
 import os
 import time
-import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import uuid
 import json
 import shutil
@@ -145,6 +145,23 @@ class BatchExtractorBase(BaseExtractor):
         )
         return False
 
+    def _read_output(self, output_dir:str, input_filename:str, node_batch:List[TextNode]):
+        """
+        Read a job's results for node_batch. The non-batch extractor redoes
+        any record the job failed, starting from that record's node. A redo
+        that extracts nothing counts as a failed record.
+        """
+        nodes = {node.node_id: node for node in node_batch}
+
+        def retry(record_id):
+            [extracted] = self._run_non_batch_extractor([nodes[record_id]])
+            extraction = extracted[record_id]
+            if not (any(extraction.values()) if isinstance(extraction, dict) else extraction):
+                raise ValueError('the on-demand extraction returned nothing')
+            return extraction
+
+        return list(process_batch_output_sync(output_dir, input_filename, self.llm, retry_failed_record=retry))
+
     def _resubmitting(self, record:PartitionRecord, why:str, level:int=logging.INFO) -> None:
         """Say why an earlier run's job is not being reused. The caller then resubmits."""
         logger.log(
@@ -169,7 +186,7 @@ class BatchExtractorBase(BaseExtractor):
 
         return not key_prefix or output_path.startswith(f'{key_prefix.strip("/")}/')
 
-    def _recover_partition(self, record:PartitionRecord, expected:int, s3_client, bedrock_client):
+    def _recover_partition(self, record:PartitionRecord, node_batch:List[TextNode], s3_client, bedrock_client):
         """
         The results of a job an earlier run already paid for, or None if there
         are none to be had.
@@ -232,11 +249,11 @@ class BatchExtractorBase(BaseExtractor):
                 s3_client, self.batch_config.bucket_name, record.output_path,
                 record.input_filename, output_dir
             )
-            results = list(process_batch_output_sync(output_dir, record.input_filename, self.llm))
+            results = self._read_output(output_dir, record.input_filename, node_batch)
         except Exception as e:
             return self._resubmitting(record, f'Could not read the output of a completed job [error: {e!s}]', logging.WARNING)
 
-        if not self._describes_every_node(len(results), expected, record.partition_id, record.job_name):
+        if not self._describes_every_node(len(results), len(node_batch), record.partition_id, record.job_name):
             return None
 
         if self.batch_config.delete_on_success:
@@ -254,12 +271,10 @@ class BatchExtractorBase(BaseExtractor):
             recorded = self.manifest_store.read(partition, s3_client) if partition else None
 
             if recorded is not None:
-                recovered = self._recover_partition(recorded, len(node_batch), s3_client, bedrock_client)
+                recovered = self._recover_partition(recorded, node_batch, s3_client, bedrock_client)
                 if recovered is not None:
-                    for (node_id, text) in recovered:
-                        yield (node_id, text)
                     self.manifest_store.write(replace(recorded, state=COMPLETE), s3_client)
-                    return
+                    return recovered
 
             attempt = recorded.attempt + 1 if recorded is not None else 1
 
@@ -357,13 +372,10 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch outputs] Batch output files ready [files: {output_file_stats}]')
 
             # 4 - Once complete, process batch output
-            described = 0
-            for (node_id, text) in process_batch_output_sync(output_dir, input_filename, self.llm):
-                described += 1
-                yield (node_id, text)
+            results = self._read_output(output_dir, input_filename, node_batch)
 
             # Left as submitted when the output is short, so a restart redoes it.
-            if partition and self._describes_every_node(described, len(node_batch), partition, submitted.get('job_name')):
+            if partition and self._describes_every_node(len(results), len(node_batch), partition, submitted.get('job_name')):
                 self.manifest_store.write(record(COMPLETE), s3_client)
 
             batch_end = time.time()
@@ -376,9 +388,13 @@ class BatchExtractorBase(BaseExtractor):
                 logger.debug(f'[{self.description} batch] Deleting batch directory: {root_dir}' )
                 shutil.rmtree(root_dir, onerror=log_delete_error)
 
+            return results
+
         except Exception as e:
             batch_end = time.time()
-            raise BatchJobError(f'[{self.description} batch] Error processing batch {batch_index} ({int(batch_end-batch_start)} seconds): {str(e)}') from e 
+            message = f'[{self.description} batch] Error processing batch {batch_index} ({int(batch_end-batch_start)} seconds): {str(e)}'
+            logger.error(message)
+            raise BatchJobError(message) from e
     
     
     def _get_nodes_from_temp_dir(self, node_file_paths:List[str]):
@@ -451,17 +467,35 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch] Split nodes into batches [num_batches: {len(node_file_path_batches)}, sizes: {[len(b) for b in node_file_path_batches]}]')
 
             # 2 - Process batches concurrently
-            with concurrent.futures.ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
+            futures = []
+            try:
+                with ThreadPoolExecutor(max_workers=self.batch_config.max_num_concurrent_batches) as executor:
 
-                futures = [
-                    executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
-                    for batch_index, node_batch in enumerate(node_file_path_batches)
-                ]
-                
-                executor.shutdown()
+                    try:
+                        futures = [
+                            executor.submit(self._process_single_batch, batch_index, self._get_nodes_from_temp_dir(node_batch), s3_client, bedrock_client)
+                            for batch_index, node_batch in enumerate(node_file_path_batches)
+                        ]
 
-                for future in futures:
-                    results_generators.append(future.result())
+                        # Raises the first failure as it happens, not in submission order.
+                        for future in as_completed(futures):
+                            future.result()
+
+                        results_generators.extend(future.result() for future in futures)
+                    except BaseException:
+                        # Leaving the with block waits for every queued batch unless it is cancelled.
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        raise
+            except BatchJobError as e:
+                if self.manifest_store is not None:
+                    raise
+                # The with block has waited for the running batches, so every future is settled.
+                completed = sum(1 for f in futures if not f.cancelled() and f.exception() is None)
+                raise BatchJobError(
+                    f'{e} {completed} of {len(futures)} batches in this worker completed, and other '
+                    f'workers may have completed more. Their output was not recorded, so a restart '
+                    f'cannot reuse it. Pass run_id and run_plan_store to make a run restartable.'
+                ) from e
 
         final_node_file_paths = []
 

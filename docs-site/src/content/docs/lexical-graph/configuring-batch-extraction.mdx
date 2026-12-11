@@ -27,6 +27,8 @@ title: Configuring Batch Extraction
 
 ### Overview
 
+A batch extraction run is restartable only if it has a `run_id`. Without one, the toolkit doesn't record the Bedrock batch jobs it submits. If a batch fails, the run fails, and jobs that already completed are paid for but can't be reused. See [Restarting an interrupted extraction](/graphrag-toolkit/lexical-graph/indexing/#restarting-an-interrupted-extraction).
+
 ### BatchConfig parameters
 
 The `BatchConfig` object manages the configuration settings for Amazon Bedrock batch inference jobs. Here's a detailed explanation of each parameter:
@@ -53,7 +55,7 @@ If desired, you can specify an S3 key prefix for organizing your input and outpu
 
 ##### `max_batch_size` 
 
-Controls how many records (chunks) can be included in each batch inference job. The default value is `25000` records.
+Controls how many records (chunks) can be included in each batch inference job. The default value is `3000` records. Amazon Bedrock stops a batch inference job after 24 hours by default, counting time the job waits to start, and a job of 25,000 chunks can run long enough to hit that limit and end partially completed. Smaller jobs run for less of that window. A corpus then needs more jobs, so extraction can take longer than it does with a few large jobs: on the fixed path each worker runs `max_num_concurrent_batches` jobs at a time, and under [auto-tuning](#auto-tuning-batch-extraction) each round holds `extraction_num_workers` jobs and waits for all of them to finish. Raise `max_batch_size` (up to the toolkit's maximum of 50,000) if your jobs finish quickly and you want fewer of them.
 
 ##### `max_num_concurrent_batches`
 
@@ -101,7 +103,7 @@ The most important settings for controlling batch extraction performance are:
 To maximize the efficiency of batch extraction, follow these three key principles:
 
   - **Maximize file capacity** Each batch job file can hold up to 50,000 records. However, Amazon Bedrock enforces input file size limits, typically between 1-5 GB. Check the specific limits for your model in the Amazon Bedrock service quotas section (see the **Batch inference job size** quotas in the [Amazon Bedrock service quotas section](https://docs.aws.amazon.com/general/latest/gr/bedrock.html#limits_bedrock ) for the limits particular to the model you are using). Note that the toolkit doesn't automatically verify file sizes, so jobs may fail if they exceed these quotas. You may need to use fewer records than the maximum limit to stay within file size boundaries. Configure the `BatchConfig.max_batch_size` to set the maximum number of records per batch job.
-  - **Use larger, fewer files** Focus on using a minimal number of large files rather than splitting the work across many smaller ones. For example, it's more efficient to process 40,000 records in a single job than to divide them into four parallel jobs of 10,000 records each. Auto-tuning makes an exception for a short round: it spreads the chunks evenly over as many workers as it can while keeping every job at 100 records or more. 250 chunks with 4 workers become 2 jobs of 125.
+  - **Use larger, fewer files** Focus on using a minimal number of large files rather than splitting the work across many smaller ones. For example, it's more efficient to process 40,000 records in a single job than to divide them into four parallel jobs of 10,000 records each, as long as each job finishes within Bedrock's 24-hour limit (see [`max_batch_size`](#max_batch_size)). Auto-tuning makes an exception for a short round: it spreads the chunks evenly over as many workers as it can while keeping every job at 100 records or more. 250 chunks with 4 workers become 2 jobs of 125.
   - **Leverage parallel processing** Take advantage of parallel job execution using `GraphRAGConfig.extraction_num_workers` and `BatchConfig.max_num_concurrent_batches`. The total number of jobs (number of workers × number of concurrent batches) must stay within Bedrock's quota of 20 combined in-progress and submitted batch inference jobs per region. If you exceed this limit, additional jobs will wait in the queue until capacity becomes available.
 
 Each batch inference job submitted to Amazon Bedrock must contain at least 100 records. If a batch job contains fewer than 100 records, batch extraction falls back to performing chunk-by-chunk extraction. (Batch extraction will also fall back to performing chunk-by-chunk extraction if there are a last few records left over after processing one or more batches containing `max_batch_size` records.) The batch extraction process issues a warning whenever it begins processing a set of records chunk-by-chunk.
@@ -117,7 +119,7 @@ batch_config = BatchConfig(
     role_arn=batch_inference_role,
     region=aws_region_name,
     bucket_name=s3_results_bucket,
-    max_batch_size=25000,
+    max_batch_size=3000,
     max_num_concurrent_batches=3,
     auto_tune=True,
 )

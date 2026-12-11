@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-import concurrent.futures
 from typing import List, Optional, Type
 
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
@@ -70,37 +69,28 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
             **kwargs
         )
     
-    def chunk_based_graph_search(self, chunk_id):
+    def chunk_based_graph_search(self, chunk_ids:List[str]) -> List[str]:
         """
-        Performs a graph search query based on a specific chunk ID. The function constructs
-        a Cypher query to search the graph database, matching relationships and nodes linked
-        to a given chunk ID. The query focuses on retrieving related statements, topics,
-        and associated chunks within defined query and statement limits.
+        Returns the ids of the statements mentioned in the given chunks. One graph
+        query covers all the chunks, and each chunk contributes at most
+        `intermediate_limit` statements. A single chunk id string counts as a list
+        of one.
 
         Args:
-            chunk_id: The unique identifier of the chunk to search for in the graph database.
+            chunk_ids: The ids of the chunks to search from.
 
         Returns:
-            List[dict]: A list of results retrieved from the graph database based on the
-            provided chunk ID and query parameters.
+            List[str]: The distinct statement ids found for the chunks.
         """
 
-        cypher = f'''// chunk-based graph search                                  
-        MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
-        WHERE {self.graph_store.node_id("c.chunkId")} = $chunkId
-        RETURN DISTINCT {self.graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit
-        '''
-
-        properties = {
-            'chunkId': chunk_id,
-            'statementLimit': self.args.intermediate_limit
-        }
-
-        results = self.graph_store.execute_query(cypher, properties, operation=GraphQueryOperation.SEARCH_BY_CHUNK)
-        statement_ids = [r['l'] for r in results]
-
-        return statement_ids
-
+        return self._statement_ids_by_node(
+            chunk_ids,
+            '// chunk-based graph search',
+            'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)',
+            'c.chunkId',
+            GraphQueryOperation.SEARCH_BY_CHUNKS,
+            GraphQueryOperation.SEARCH_BY_CHUNK
+        )
 
     def get_start_node_ids(self, query_bundle: QueryBundle) -> List[str]:
         """
@@ -135,14 +125,10 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
         
     def do_graph_search(self, query_bundle: QueryBundle, start_node_ids:List[str]) -> SearchResultCollection:
         """
-        Performs graph search using chunk-based retrieval strategy starting from given node IDs
-        and executing concurrent search with thread pooling.
+        Performs graph search using chunk-based retrieval strategy starting from given node IDs.
 
-        This method conducts a search operation on a graph where starting points (chunks)
-        are defined, and concurrent retrieval is used to collect results from multiple
-        chunks in parallel. The search is based on the `chunk_based_graph_search` method,
-        and the retrieval results are aggregated into a `SearchResultCollection`. It also
-        logs detailed debug information when debugging is enabled.
+        Fetches the statements for all the starting chunks with one call to
+        `chunk_based_graph_search` and returns them as a `SearchResultCollection`.
 
         Args:
             query_bundle (QueryBundle): An object containing the query parameters and
@@ -158,20 +144,7 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
 
         logger.debug('Running chunk-based search...')
         
-        statement_ids = []
-        
-        with concurrent.futures.ThreadPoolExecutor(max_workers=self.args.num_workers) as executor:
-
-            futures = [
-                executor.submit(self.chunk_based_graph_search, chunk_id)
-                for chunk_id in chunk_ids
-            ]
-            
-            executor.shutdown()
-
-            for future in futures:
-                for result in future.result():
-                    statement_ids.append(result)
+        statement_ids = self.chunk_based_graph_search(chunk_ids)
 
         search_results = self.get_statements_by_topic_and_source(list(set(statement_ids)))      
         search_results_collection = self._to_search_results_collection(search_results) 

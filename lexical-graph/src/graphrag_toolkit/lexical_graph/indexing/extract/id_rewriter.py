@@ -8,6 +8,7 @@ from graphrag_toolkit.lexical_graph.versioning import VERSIONING_METADATA_KEYS
 from graphrag_toolkit.lexical_graph.indexing import IdGenerator
 from graphrag_toolkit.lexical_graph.indexing.build.checkpoint import DoNotCheckpoint
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument
+from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
 
 from llama_index.core.schema import BaseNode, Document
 from llama_index.core.node_parser import NodeParser
@@ -118,7 +119,9 @@ class IdRewriter(NodeParser, DoNotCheckpoint):
         Generates a new identifier for a given node based on its type and properties.
 
         If the node's `id_` starts with the prefix 'aws:', the function returns the
-        existing `id_` unchanged. For instances of the `Document` type, a unique
+        existing `id_` unchanged, and raises ValueError if that id could not be a path
+        or S3 key segment. The same check applies to an 'aws:' id in the node's
+        source relationship. For instances of the `Document` type, a unique
         identifier is generated using `_new_doc_id`. Otherwise, for all other node types,
         the identifier is generated using `_new_node_id`.
 
@@ -130,7 +133,11 @@ class IdRewriter(NodeParser, DoNotCheckpoint):
             The generated or existing identifier of the node as a string based on its
             type and specific attributes.
         """
+        source = node.relationships.get(NodeRelationship.SOURCE, None)
+        if source and source.node_id.startswith('aws:'):
+            validate_id_segment(source.node_id, 'source_id')
         if node.id_.startswith('aws:'):
+            validate_id_segment(node.id_, 'node_id')
             return node.id_
         elif isinstance(node, Document):
             return self._new_doc_id(node)
