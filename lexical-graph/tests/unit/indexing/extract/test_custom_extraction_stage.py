@@ -168,7 +168,7 @@ class TestCustomExtractionStageCrossesTheWorkerBoundary:
         """A module-level extractor_fn must still work after a pickle round trip."""
         import pickle
         transform = pickle.loads(pickle.dumps(
-            CustomExtractionStage(extractor_fn=module_level_extractor).as_transform()
+            CustomExtractionStage(extractor_fn=module_level_extractor, output_keys=['out']).as_transform()
         ))
         [result] = transform([node('abc')])
         assert result.metadata['out'] == 'ABC'
@@ -191,3 +191,54 @@ class TestCustomExtractionStageCrossesTheWorkerBoundary:
         )
         with pytest.raises(TypeError, match='extractor_fn'):
             list(run_pipeline(pipeline, [[node('a')], [node('b')]], num_workers=2))
+
+
+class TestCustomExtractionStageChecksTheResult:
+
+    def run(self, extractor_fn, output_keys=('out',)):
+        stage = CustomExtractionStage(extractor_fn=extractor_fn, output_keys=list(output_keys), name='MyNER')
+        [result] = stage.as_transform()([node()])
+        return result
+
+    def test_a_non_dict_result_fails_the_node_naming_the_stage(self):
+        """A result that is not a dict must fail the node with an error that names the stage."""
+        result = self.run(lambda n: ['out'])
+        assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_FAILED
+        assert 'MyNER' in result.metadata[EXTRACTION_ERROR_KEY]
+
+    def test_a_key_outside_output_keys_fails_the_node_and_writes_nothing(self):
+        """A result key not in output_keys must fail the node and leave its metadata unchanged."""
+        result = self.run(lambda n: {'out': 'x', 'source': 'overwritten'})
+        assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_FAILED
+        assert 'source' in result.metadata[EXTRACTION_ERROR_KEY]
+        assert 'out' not in result.metadata and 'source' not in result.metadata
+
+    def test_a_result_within_output_keys_is_written(self):
+        """A dict result whose keys are all in output_keys must be written to the node."""
+        assert self.run(lambda n: {'out': 'x'}).metadata['out'] == 'x'
+
+
+class TestCustomExtractionStageErrorText:
+
+    def test_the_error_keeps_the_type_and_a_truncated_message(self):
+        """The recorded error must name the exception type and keep only the start of its message."""
+        document_text = 'confidential ' * 50
+
+        def boom(n):
+            raise ValueError(document_text)
+
+        [result] = CustomExtractionStage(extractor_fn=boom, output_keys=['out']).as_transform()([node()])
+        error = result.metadata[EXTRACTION_ERROR_KEY]
+        assert error.startswith('ValueError: confidential')
+        assert len(error) < 150
+
+    def test_the_log_line_keeps_only_the_truncated_message(self, caplog):
+        """The error log line must not carry the full exception message."""
+        document_text = 'confidential ' * 50
+
+        def boom(n):
+            raise ValueError(document_text)
+
+        CustomExtractionStage(extractor_fn=boom, output_keys=['out']).as_transform()([node()])
+        assert document_text not in caplog.text
+        assert 'ValueError' in caplog.text

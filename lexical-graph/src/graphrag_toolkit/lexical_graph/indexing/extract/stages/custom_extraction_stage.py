@@ -15,6 +15,7 @@ from graphrag_toolkit.lexical_graph.indexing.constants import (
     EXTRACTION_ERROR_KEY,
     EXTRACTION_STATUS_FAILED,
 )
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class CustomExtractionTransform(TransformComponent):
 
     extractor_fn: ExtractorFn = Field(description='User-supplied per-node extraction callable')
     name: str = Field(default='CustomExtractionStage', description='Stage name, used in log messages')
+    output_keys: List[str] = Field(default_factory=list, description='Metadata keys the extractor may write')
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -48,15 +50,25 @@ class CustomExtractionTransform(TransformComponent):
             ) from e
         return super().__getstate__()
 
+    def _checked(self, result) -> Dict[str, Any]:
+        """The extractor's result, which must be a dict whose keys are all in output_keys."""
+        if result is None:
+            return {}
+        if not isinstance(result, dict):
+            raise TypeError(f'{self.name}: extractor_fn must return a dict, got {type(result).__name__}')
+        undeclared = sorted(set(result) - set(self.output_keys))
+        if undeclared:
+            raise ValueError(f'{self.name}: extractor_fn returned keys {undeclared} that are not in output_keys {self.output_keys}')
+        return result
+
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
         for node in nodes:
             try:
-                result = self.extractor_fn(node) or {}
-                node.metadata.update(result)
+                node.metadata.update(self._checked(self.extractor_fn(node)))
             except Exception as e:
-                logger.error(f'Error running {self.name} for node {node.node_id}: {e}')
+                logger.error(f'Error running {self.name} for node {node.node_id}: {error_text(e)}')
                 node.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
-                node.metadata[EXTRACTION_ERROR_KEY] = str(e)
+                node.metadata[EXTRACTION_ERROR_KEY] = error_text(e)
         return nodes
 
 
@@ -90,7 +102,7 @@ class CustomExtractionStage(ExtractionStage):
         return list(self._output_keys)
 
     def as_transform(self) -> TransformComponent:
-        return CustomExtractionTransform(extractor_fn=self._extractor_fn, name=self._name)
+        return CustomExtractionTransform(extractor_fn=self._extractor_fn, name=self._name, output_keys=self._output_keys)
 
     @property
     def stage_type(self) -> str:

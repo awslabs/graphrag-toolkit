@@ -16,6 +16,7 @@ from graphrag_toolkit.lexical_graph.indexing.constants import (
     EXTRACTION_STATUS_FAILED,
     EXTRACTION_STATUS_QUARANTINED,
 )
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -72,35 +73,30 @@ class FallbackExtractionTransform(TransformComponent):
         try:
             return list(transform(nodes))
         except Exception as e:
-            logger.warning(f'{type(transform).__name__} failed on a batch of {len(nodes)} nodes, retrying each node: {e}')
+            logger.warning(f'{type(transform).__name__} failed on a batch of {len(nodes)} nodes, retrying each node: {error_text(e)}')
 
         processed = []
         for node in nodes:
             try:
                 processed.extend(transform([node]))
             except Exception as e:
-                logger.error(f'Error running {type(transform).__name__} for node {node.node_id}: {e}')
+                logger.error(f'Error running {type(transform).__name__} for node {node.node_id}: {error_text(e)}')
                 node.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
-                node.metadata[EXTRACTION_ERROR_KEY] = str(e)
+                node.metadata[EXTRACTION_ERROR_KEY] = error_text(e)
                 processed.append(node)
         return processed
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
         position = {n.node_id: i for i, n in enumerate(nodes)}
-        pending = list(nodes)
+        exhausted = [n for n in nodes if n.metadata.get(EXTRACTION_STATUS_KEY) == EXTRACTION_STATUS_FAILED]
+        pending = [n for n in nodes if n.metadata.get(EXTRACTION_STATUS_KEY) != EXTRACTION_STATUS_FAILED]
         resolved = []
-        arrived_failed = {
-            n.node_id for n in pending
-            if n.metadata.get(EXTRACTION_STATUS_KEY) == EXTRACTION_STATUS_FAILED
-        }
 
         for i, transform in enumerate(self.transforms):
             if not pending:
                 break
             if i:
                 for node in pending:
-                    if node.node_id in arrived_failed:
-                        continue
                     node.metadata.pop(EXTRACTION_STATUS_KEY, None)
                     node.metadata.pop(EXTRACTION_ERROR_KEY, None)
             processed = self._run_isolated(transform, pending)
@@ -112,10 +108,17 @@ class FallbackExtractionTransform(TransformComponent):
                     resolved.append(node)
             pending = still_failed
 
-        for node in pending:
+        exhausted.extend(pending)
+        for node in exhausted:
             logger.error(f'Node {node.node_id} exhausted the fallback chain; extraction will not succeed for this document')
             node.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_QUARANTINED
             resolved.append(node)
+        if exhausted:
+            first_error = exhausted[0].metadata.get(EXTRACTION_ERROR_KEY) or 'unknown'
+            logger.warning(
+                f'FallbackExtractionStage quarantined {len(exhausted)} of {len(nodes)} nodes '
+                f'(first error: {first_error.split(":", 1)[0]}). A re-run with build checkpoints skips these nodes.'
+            )
 
         # Input order keeps a source document's chunks contiguous downstream.
         return sorted(resolved, key=lambda n: position.get(n.node_id, len(position)))
@@ -126,11 +129,13 @@ class FallbackExtractionStage(ExtractionStage):
 
     Stage 0 runs against every node; a node left failed after one stage is
     retried by the next, so only the failed subset moves on at each step.
-    A node that fails every stage in the chain is quarantined rather than
-    blocking or corrupting the documents that succeeded. Nothing downstream
-    reads the quarantined status: a quarantined node has no topics, so it adds
-    nothing to the graph or vector store. A caller that needs to act on it
-    reads EXTRACTION_STATUS_KEY.
+    A node that fails every stage in the chain, or arrives already failed, is
+    quarantined rather than blocking or corrupting the documents that
+    succeeded. Nothing downstream reads the quarantined status: a quarantined
+    node adds no topics unless an earlier stage already wrote them. A caller
+    that needs to act on it reads EXTRACTION_STATUS_KEY. The run still
+    completes, and build checkpoints mark quarantined nodes done, so a re-run
+    with checkpoints does not retry them.
     """
 
     def __init__(self, chain: List[ExtractionStage]):

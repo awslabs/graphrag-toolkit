@@ -121,8 +121,8 @@ class TestCustomPipelineIntegration:
 
         # Chunking should be first (default SentenceSplitter)
         assert isinstance(components[0], SentenceSplitter)
-        # 3 stage transforms after chunking
-        assert len(components) == 4
+        # The status reset and 3 stage transforms after chunking
+        assert len(components) == 5
         assert len(pre_processors) == 0
 
     def test_from_stages_schema_injected_into_topic_stage(self):
@@ -207,6 +207,14 @@ class TestCustomPipelineIntegration:
 
         with pytest.raises(ValueError, match=setting):
             LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+    def test_from_stages_refuses_a_batch_config(self):
+        """A config with custom stages must refuse a batch_config, which only the batch stages apply."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig.from_stages(stages=[LLMPropositionStage(), LLMTopicExtractionStage()])
+        with pytest.raises(ValueError, match='batch_config'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config, batch_config=Mock()))
 
     def test_from_stages_with_no_stages_is_refused(self):
         """An empty stage list must be refused rather than fall back to the default pipeline."""

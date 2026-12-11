@@ -33,6 +33,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import Ext
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.extract.pipeline_builder import PipelineBuilder
 from graphrag_toolkit.lexical_graph.indexing.extract.stages.schema_filter_stage import SchemaFilterStage
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import ClearExtractionStatus
 from graphrag_toolkit.lexical_graph.indexing.build import BuildPipeline
 from graphrag_toolkit.lexical_graph.indexing.build import VectorIndexing
 from graphrag_toolkit.lexical_graph.indexing.build import GraphConstruction
@@ -160,7 +161,8 @@ class ExtractionConfig():
             stages: Ordered list of ExtractionStage instances defining the pipeline.
             schema: Optional ExtractionSchema for type constraints and filtering. With
                 `strict=True`, a SchemaFilterStage is added after the last stage unless
-                `stages` already has one.
+                `stages` already has one. The schema is set on the stage instances, so
+                build new stages for each config rather than reusing them.
 
         Returns:
             ExtractionConfig configured for custom pipeline execution.
@@ -416,9 +418,11 @@ class LexicalGraphIndex():
         )
 
     @staticmethod
-    def _settings_ignored_by_stages(extraction:ExtractionConfig) -> List[str]:
+    def _settings_ignored_by_stages(extraction:ExtractionConfig, batch_config:Optional[BatchConfig]=None) -> List[str]:
         """Names of extraction settings a user set that the custom stages path does not apply."""
         ignored = []
+        if batch_config is not None:
+            ignored.append('batch_config')
         if extraction.preferred_entity_classifications_provided and extraction.preferred_entity_classifications:
             ignored.append('preferred_entity_classifications')
         if extraction.preferred_topics:
@@ -481,7 +485,7 @@ class LexicalGraphIndex():
                     'An ontology cannot be combined with custom extraction stages: the stages '
                     'path does not apply it. Remove the ontology, or remove the stages to use it.'
                 )
-            ignored = LexicalGraphIndex._settings_ignored_by_stages(config.extraction)
+            ignored = LexicalGraphIndex._settings_ignored_by_stages(config.extraction, config.batch_config)
             if ignored:
                 raise ValueError(
                     f'Custom extraction stages do not apply {", ".join(ignored)}. Configure '
@@ -497,6 +501,8 @@ class LexicalGraphIndex():
             if (schema and schema.strict and TOPICS_KEY in builder.available_keys
                     and not LexicalGraphIndex._has_schema_filter(builder.stages)):
                 builder.add(SchemaFilterStage(schema=schema))
+            # A status key in a document's own metadata would read as a failed extraction
+            components.append(ClearExtractionStatus())
             components.extend(builder.build())
             logger.info(
                 'Custom extraction pipeline: %s',
