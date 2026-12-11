@@ -106,7 +106,7 @@ config = ExtractionConfig.from_stages(
 )
 ```
 
-If you leave `SchemaFilterStage` out, a schema with `strict=True` adds it after the last stage that writes topics. The log line `Custom extraction pipeline: ...` lists every stage that runs, including an added filter.
+If you leave `SchemaFilterStage` out of the stage list, a schema with `strict=True` adds it after the last stage, provided a stage writes topics. A `SchemaFilterStage` inside a `FallbackExtractionStage` chain does not count, because it only sees the nodes that earlier stages in the chain failed. The log line `Custom extraction pipeline: ...` lists every stage that runs, including an added filter.
 
 With `strict=True`, the filter keeps an entity only if its type, or one of the type's aliases, is in the schema, and rewrites aliases to the type name. A fact with an object is kept when its subject and object types are in the schema and, if `relationship_types` is set, its predicate is listed. An attribute fact (subject and value, no object) is kept when its subject type is in the schema.
 
@@ -179,7 +179,7 @@ stage = CustomExtractionStage(extractor_fn=tag_language, output_keys=['language'
 
 Define the function in an importable module, not in a notebook cell or as a lambda or closure. Extraction runs in worker processes when `extraction_num_workers` is above 1, and those processes can only load a function they can import. Otherwise set `GraphRAGConfig.extraction_num_workers = 1`.
 
-Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage, or arrives already failed, is tagged quarantined and adds no topics unless an earlier stage already wrote them. The run still completes and logs one warning with the quarantined count. A re-run with build checkpoints does not retry quarantined nodes.
+Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage, or arrives failed or quarantined, is tagged quarantined and adds no topics unless an earlier stage already wrote them. The run still completes, and each extraction batch that quarantines nodes logs a warning with the count. A re-run with build checkpoints does not retry quarantined nodes.
 
 For full control, implement the `ExtractionStage` ABC:
 
