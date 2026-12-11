@@ -517,6 +517,39 @@ Retry Service|Service
         predicates = [fact.predicate.value for s in statements for fact in s.facts]
         assert predicates == ["OWNED BY", "HAS SETTING", "RUNS AT"]
 
+    def test_complement_and_details_keep_underscores(self):
+        """Verify complement values and statement details keep underscores from the model output."""
+        raw_text = """topic: Exports
+entities:
+Orders API|Service
+proposition: The Orders API writes exports to s3://example-exports/daily_orders/
+entity-attributes:
+Orders API|EXPORTS_TO|s3://example-exports/daily_orders/
+Export Job|WRITES_TO|s3://example-exports/daily_orders/
+"""
+        statement = self._parse(raw_text).statements[0]
+        assert [fact.predicate.value for fact in statement.facts] == ["EXPORTS TO", "WRITES TO"]
+        assert [fact.complement.value for fact in statement.facts] == [
+            "s3://example-exports/daily_orders/",
+            "s3://example-exports/daily_orders/",
+        ]
+        assert statement.details == ["Export Job WRITES TO s3://example-exports/daily_orders/"]
+
+    def test_no_fact_lines_normalise_only_subject_and_predicate(self):
+        """Verify lines that do not form a fact keep the subject and predicate normalised and everything after them verbatim."""
+        raw_text = """topic: Exports
+proposition: The Orders API writes exports to s3://example-exports/daily_orders/
+entity-attributes:
+Orders API|EXPORTS_TO
+Orders API|EXPORTS_TO|s3://example-exports/daily_orders/|extra_part
+"""
+        statement = self._parse(raw_text).statements[0]
+        assert statement.facts == []
+        assert statement.details == [
+            "Orders API EXPORTS TO",
+            "Orders API EXPORTS TO s3://example-exports/daily_orders/ extra_part",
+        ]
+
     def test_entity_values_and_classifications_are_unchanged(self):
         """Verify entity parsing is unchanged by the topic and proposition fix."""
         entities = self._parse().entities

@@ -144,16 +144,16 @@ def parse_extracted_topics(raw_text:str) -> Tuple[TopicCollection, List[str]]:
                         fact = Fact(
                             subject=s_entity,
                             predicate=Relation(value=format_value(p)),
-                            complement=Entity(value=format_value(o), classification=LOCAL_ENTITY_CLASSIFICATION)
+                            complement=Entity(value=o, classification=LOCAL_ENTITY_CLASSIFICATION)
                         )
                     else:
                         fact = Fact(
                             subject=Entity(value=format_value(s), classification=LOCAL_ENTITY_CLASSIFICATION),
                             predicate=Relation(value=format_value(p)),
-                            complement=Entity(value=format_value(o), classification=LOCAL_ENTITY_CLASSIFICATION)
+                            complement=Entity(value=o, classification=LOCAL_ENTITY_CLASSIFICATION)
                         )
                         if current_statement:
-                            current_statement.details.append(' '.join([format_value(part) for part in parts]))
+                            current_statement.details.append(' '.join([format_value(s), format_value(p), o]))
                         
                     if current_statement:
                         current_statement.facts.append(fact)
@@ -162,7 +162,7 @@ def parse_extracted_topics(raw_text:str) -> Tuple[TopicCollection, List[str]]:
             if not fact:
                 details = None
                 if parts and current_statement:
-                    details = ' '.join([format_value(part) for part in parts])
+                    details = ' '.join([format_value(part) if i < 2 else part for i, part in enumerate(parts)])
                     if details:
                         current_statement.details.append(details)
                 if not details:
