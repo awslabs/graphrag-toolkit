@@ -29,10 +29,6 @@ class ExtractionStage(ABC):
         """Return the LlamaIndex TransformComponent for this stage."""
         ...
 
-    def inner_stages(self) -> List['ExtractionStage']:
-        """Stages this stage runs itself, such as a fallback chain. Most stages run none."""
-        return []
-
     def with_schema(self, schema) -> None:
         """Give the stage the pipeline's ExtractionSchema. Stages that do not use a schema ignore it."""
         return None

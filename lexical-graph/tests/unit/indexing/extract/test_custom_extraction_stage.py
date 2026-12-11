@@ -242,3 +242,15 @@ class TestCustomExtractionStageErrorText:
         CustomExtractionStage(extractor_fn=boom, output_keys=['out']).as_transform()([node()])
         assert document_text not in caplog.text
         assert 'ValueError' in caplog.text
+
+
+class TestCustomExtractionStageContractErrorIsKeptWhole:
+
+    def test_the_undeclared_keys_error_is_not_truncated(self):
+        """The error for undeclared result keys must list every declared and undeclared key in full."""
+        declared = ['entities_from_the_in_house_ner_service', 'languages_detected_in_the_document']
+        stage = CustomExtractionStage(extractor_fn=lambda n: {'surprise_key': 1}, output_keys=declared, name='MyNER')
+        [result] = stage.as_transform()([node()])
+        error = result.metadata[EXTRACTION_ERROR_KEY]
+        assert "'surprise_key'" in error
+        assert all(f"'{k}'" in error for k in declared)

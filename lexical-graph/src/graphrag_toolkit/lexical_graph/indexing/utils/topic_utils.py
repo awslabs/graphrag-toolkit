@@ -36,10 +36,10 @@ def strip_full_stop(s):
 def detail_value(parts:List[str]) -> str:
     """Join the parts of a 'subject|predicate|value' line into statement detail text.
 
-    The subject and predicate are normalised like entity and relation names; the
-    values after them are kept as the model wrote them.
+    The predicate is normalised like a relation name; the subject and the values
+    are kept as the model wrote them.
     """
-    return ' '.join(format_value(part) if i < 2 else part for i, part in enumerate(parts))
+    return ' '.join(format_value(part) if i == 1 else part for i, part in enumerate(parts))
 
 def label_value(line:str) -> str:
     """Return the text after the first ':' of a 'label: text' line, unchanged.
@@ -156,7 +156,7 @@ def parse_extracted_topics(raw_text:str) -> Tuple[TopicCollection, List[str]]:
                         )
                     else:
                         fact = Fact(
-                            subject=Entity(value=format_value(s), classification=LOCAL_ENTITY_CLASSIFICATION),
+                            subject=Entity(value=s, classification=LOCAL_ENTITY_CLASSIFICATION),
                             predicate=Relation(value=format_value(p)),
                             complement=Entity(value=o, classification=LOCAL_ENTITY_CLASSIFICATION)
                         )
