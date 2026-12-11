@@ -21,42 +21,37 @@ QUERY_STOPWORDS = frozenset(
     'on or that the their this to was were what when where which who whom whose why with'.split())
 
 
-def _leading_marks(text: str) -> int:
-    """How many of text's leading characters are combining marks."""
-    index = 0
-    while index < len(text) and unicodedata.category(text[index]).startswith('M'):
-        index += 1
-    return index
+def _in_word(char: str) -> bool:
+    """Whether char belongs to the word around it.
+
+    Like \\w, plus the marks and the joiners that sit inside a word in scripts such as
+    Devanagari or Persian: a vowel sign is a code point of its own and NFC does not
+    compose it, and a zero-width non-joiner is part of the word it joins. The same rule
+    as indexing/fuzzy_string.py's _in_word(), so both tokenizers agree.
+    """
+    return char.isalnum() or unicodedata.category(char)[0] == 'M' or char in '\u200c\u200d'
 
 
 def tokenize(text: str) -> List[str]:
     """Lowercased runs of letters or digits: 'award received (1990)' -> ['award', 'received', '1990'].
     NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one.
 
-    A combining mark stays inside the word it sits in. NFC composes a Latin accent but not,
-    say, a Devanagari vowel sign, which is a code point of its own: read as a word break it
-    would make 'का' and 'कि' the same term, 'क', and leave 'हिन्दी' as bare consonants. So a
-    run of letters that only marks separate from the run before continues that word, and a
-    mark run before a real separator ends the word it belongs to."""
+    A mark or a joiner stays inside the word it sits in. Read as a word break, a
+    Devanagari vowel sign would make 'का' and 'कि' the same term, 'क', and leave 'हिन्दी'
+    as bare consonants, and a zero-width non-joiner would split a Persian word in two."""
     folded = unicodedata.normalize('NFC', text.casefold())
-    if folded.isascii():  # no marks to join, and the common case by far
+    if folded.isascii():  # no marks or joiners to keep, and the common case by far
         return _TOKEN.findall(folded)
     tokens: List[str] = []
-    previous_end = 0
-    for match in _TOKEN.finditer(folded):
-        start, end = match.span()
-        gap = folded[previous_end:start]
-        marks = _leading_marks(gap)
-        if tokens and marks == len(gap):
-            tokens[-1] += gap + folded[start:end]  # marks only: the word continues
-        else:
-            if tokens and marks:
-                tokens[-1] += gap[:marks]  # the word ends after its marks
-            tokens.append(folded[start:end])
-        previous_end = end
-    if tokens:
-        tail = folded[previous_end:]
-        tokens[-1] += tail[: _leading_marks(tail)]
+    word: List[str] = []
+    for char in folded:
+        if _in_word(char):
+            word.append(char)
+        elif word:
+            tokens.append(''.join(word))
+            word = []
+    if word:
+        tokens.append(''.join(word))
     return tokens
 
 

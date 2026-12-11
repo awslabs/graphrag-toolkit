@@ -40,6 +40,12 @@ class TestTokenize:
         # a mark with no composed form belongs to its letter too
         assert tokenize('q\u0323') == ['q\u0323']
 
+    def test_a_joiner_stays_inside_its_word(self):
+        """fuzzy_string's _in_word keeps U+200C and U+200D too, so a ZWJ conjunct and
+        a Persian word written with a ZWNJ each stay one term"""
+        assert tokenize('क्\u200dष') == ['क्\u200dष']
+        assert tokenize('می\u200cروم') == ['می\u200cروم']
+
     def test_words_that_differ_only_by_a_mark_are_different_terms(self):
         """Read as a word break, both of these are the single term 'क'"""
         index = BM25Index([tokenize('का दाम'), tokenize('कि दाम')])
