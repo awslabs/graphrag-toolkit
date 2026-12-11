@@ -42,6 +42,7 @@ export default defineConfig({
                 { label: 'Indexing', slug: 'lexical-graph/indexing' },
                 { label: 'Batch Extraction', slug: 'lexical-graph/batch-extraction' },
                 { label: 'Configuring Batch Extraction', slug: 'lexical-graph/configuring-batch-extraction' },
+                { label: 'Composable Extraction Pipeline', slug: 'lexical-graph/composable-extraction-pipeline-usage' },
                 { label: 'Versioned Updates', slug: 'lexical-graph/versioned-updates' },
                 { label: 'Metadata Filtering', slug: 'lexical-graph/metadata-filtering' },
                 { label: 'Reader Providers', slug: 'lexical-graph/readers' },
