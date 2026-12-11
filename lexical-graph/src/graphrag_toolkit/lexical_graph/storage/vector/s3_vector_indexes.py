@@ -253,7 +253,7 @@ def check_vector_bucket(s3_vectors_client, bucket_name:str) -> bool:
         "The graphrag-toolkit does not create vector buckets: create the bucket "
         "before indexing (for example, `aws s3vectors create-vector-bucket "
         f"--vector-bucket-name {bucket_name}`) in the same AWS Region as the "
-        "application. The indexes inside the bucket are created automatically."
+        "application. Indexing creates the indexes inside the bucket."
     )
 
 

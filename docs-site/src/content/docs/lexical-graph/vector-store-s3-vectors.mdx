@@ -46,7 +46,7 @@ The connection string includes two parameters:
 
 #####  `bucket_name` 
 
-Mandatory. Name of an existing Amazon S3 vector bucket in the same AWS Region as the application running the graphrag-toolkit. The graphrag-toolkit does not create the vector bucket: see [Creating the vector bucket](#creating-the-vector-bucket). If the bucket does not exist, the first indexing or query operation raises a `ConfigurationError`.
+Mandatory. Name of an existing Amazon S3 vector bucket in the same AWS Region as the application running the graphrag-toolkit. The graphrag-toolkit does not create the vector bucket: see [Creating the vector bucket](#creating-the-vector-bucket). If the bucket does not exist, indexing and query operations raise a `ConfigurationError`.
 
 #####  `index_prefix` 
 
