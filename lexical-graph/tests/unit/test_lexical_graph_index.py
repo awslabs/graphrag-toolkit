@@ -251,6 +251,17 @@ class _KeysStage(ExtractionStage):
         return Mock()
 
 
+class _ChainStage(_KeysStage):
+    """Stage that runs other stages itself, as a fallback chain does."""
+
+    def __init__(self, *stages):
+        super().__init__(*[k for st in stages for k in st.output_keys()])
+        self._stages = list(stages)
+
+    def inner_stages(self):
+        return self._stages
+
+
 class TestStrictSchemaAddsFilter:
 
     def configure(self, stages, strict=True):
@@ -279,6 +290,15 @@ class TestStrictSchemaAddsFilter:
         schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=True)
         components = self.configure([_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY), SchemaFilterStage(schema=schema)])
         assert len(self.filters(components)) == 1
+
+    def test_strict_schema_does_not_add_a_filter_when_a_chain_holds_one(self):
+        """A SchemaFilterStage inside another stage's chain must count as the pipeline's filter."""
+        from graphrag_toolkit.lexical_graph.indexing.extract import SchemaFilterStage
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=True)
+        chain = _ChainStage(_KeysStage(TOPICS_KEY), _ChainStage(SchemaFilterStage(schema=schema)))
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY), chain])
+        assert self.filters(components) == []
 
     def test_non_strict_schema_adds_no_filter(self):
         """A schema with strict=False must not add a SchemaFilter."""

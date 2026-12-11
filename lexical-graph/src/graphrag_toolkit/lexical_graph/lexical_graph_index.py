@@ -408,6 +408,14 @@ class LexicalGraphIndex():
         self.graph_store.init()
 
     @staticmethod
+    def _has_schema_filter(stages:List[ExtractionStage]) -> bool:
+        """True if any stage, or a stage another stage runs, is a SchemaFilterStage."""
+        return any(
+            isinstance(s, SchemaFilterStage) or LexicalGraphIndex._has_schema_filter(s.inner_stages())
+            for s in stages
+        )
+
+    @staticmethod
     def _settings_ignored_by_stages(extraction:ExtractionConfig) -> List[str]:
         """Names of extraction settings a user set that the custom stages path does not apply."""
         ignored = []
@@ -487,7 +495,7 @@ class LexicalGraphIndex():
                 builder.add(stage)
             # A strict schema filters the topics even when the stage list has no SchemaFilterStage
             if (schema and schema.strict and TOPICS_KEY in builder.available_keys
-                    and not any(isinstance(s, SchemaFilterStage) for s in builder.stages)):
+                    and not LexicalGraphIndex._has_schema_filter(builder.stages)):
                 builder.add(SchemaFilterStage(schema=schema))
             components.extend(builder.build())
             logger.info(
