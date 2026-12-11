@@ -12,6 +12,7 @@ from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
 
+from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.lexical_graph_query_engine import LexicalGraphQueryEngine
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.retrieval.model import SearchResult, Source, Statement, Topic, Versioning
@@ -64,7 +65,11 @@ class _Plain(BaseRetriever):
 
 @pytest.fixture(autouse=True)
 def _offline():
+    # The LLM and embedding model are set so the engine never builds a Bedrock client,
+    # which needs an AWS region (CI has none)
     with patch(f'{_ENGINE_MODULE}.LLMCache', autospec=True), \
+         patch.object(GraphRAGConfig, '_response_llm', MagicMock()), \
+         patch.object(GraphRAGConfig, '_embed_model', MagicMock()), \
          patch(f'{_ENGINE_MODULE}.to_embedded_query', side_effect=lambda q, _model: q), \
          patch(f'{_BASE_MODULE}.ChunkStoreFactory'), \
          patch.object(TraversalBasedBaseRetriever, '_init'), \
