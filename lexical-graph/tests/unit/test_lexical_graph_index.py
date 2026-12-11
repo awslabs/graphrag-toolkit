@@ -12,6 +12,7 @@ from llama_index.llms.bedrock_converse import BedrockConverse
 from graphrag_toolkit.lexical_graph import ExtractionConfig
 from graphrag_toolkit.lexical_graph.lexical_graph_index import LexicalGraphIndex
 from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCache
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
 from graphrag_toolkit.lexical_graph.indexing.extract import (
     ExtractionStage, ExtractionSchema, EntityTypeConfig,
     LLMPropositionStage, LLMTopicExtractionStage
@@ -232,6 +233,68 @@ class TestCustomPipelineIntegration:
 
         with pytest.raises(ValueError, match='ontology'):
             LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+
+class _KeysStage(ExtractionStage):
+    """Stage that only declares the keys it writes, so the pipeline builds without an LLM."""
+
+    def __init__(self, *output_keys):
+        self._output_keys = list(output_keys)
+
+    def input_keys(self):
+        return []
+
+    def output_keys(self):
+        return self._output_keys
+
+    def as_transform(self):
+        return Mock()
+
+
+class TestStrictSchemaAddsFilter:
+
+    def configure(self, stages, strict=True):
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=strict)
+        extraction_config = ExtractionConfig.from_stages(stages=stages, schema=schema)
+        (_, components) = LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+        return components
+
+    @staticmethod
+    def filters(components):
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.schema_filter_stage import SchemaFilter
+        return [c for c in components if isinstance(c, SchemaFilter)]
+
+    def test_strict_schema_adds_a_filter_after_the_stages(self):
+        """A strict schema must add a SchemaFilter after the last stage."""
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY)])
+        assert len(self.filters(components)) == 1
+        assert components[-1] is self.filters(components)[0]
+
+    def test_strict_schema_does_not_add_a_second_filter(self):
+        """A stage list that already has a SchemaFilterStage must keep that one only."""
+        from graphrag_toolkit.lexical_graph.indexing.extract import SchemaFilterStage
+
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=True)
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY), SchemaFilterStage(schema=schema)])
+        assert len(self.filters(components)) == 1
+
+    def test_non_strict_schema_adds_no_filter(self):
+        """A schema with strict=False must not add a SchemaFilter."""
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY)], strict=False)
+        assert self.filters(components) == []
+
+    def test_strict_schema_without_topics_adds_no_filter(self):
+        """A strict schema over stages that write no topics must not add a SchemaFilter."""
+        components = self.configure([_KeysStage(PROPOSITIONS_KEY)])
+        assert self.filters(components) == []
+
+    def test_strict_schema_leaves_the_stage_list_unchanged(self):
+        """Adding the filter must not change the stage list the caller passed."""
+        stages = [_KeysStage(PROPOSITIONS_KEY), _KeysStage(TOPICS_KEY)]
+        self.configure(stages)
+        assert len(stages) == 2
 
 
 class TestLexicalGraphIndex:
