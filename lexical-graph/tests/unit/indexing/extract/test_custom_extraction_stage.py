@@ -246,6 +246,11 @@ class TestCustomExtractionStageErrorText:
 
 class TestCustomExtractionStageContractErrorIsKeptWhole:
 
+    def test_the_result_error_is_a_value_error(self):
+        """ExtractorResultError must be a ValueError, so callers catching ValueError still catch it."""
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import ExtractorResultError
+        assert issubclass(ExtractorResultError, ValueError)
+
     def test_the_undeclared_keys_error_is_not_truncated(self):
         """The error for undeclared result keys must list every declared and undeclared key in full."""
         declared = ['entities_from_the_in_house_ner_service', 'languages_detected_in_the_document']
