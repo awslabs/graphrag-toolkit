@@ -5,6 +5,7 @@ from pipe import Pipe
 import logging
 import multiprocessing
 import pickle
+import sys
 from concurrent.futures import Executor, ProcessPoolExecutor
 from functools import partial
 from typing import List, Optional, Sequence, Any, cast, Callable, Generator, Union
@@ -128,7 +129,10 @@ def run_pipeline(
         for processed_node in processed_node_batch:
             yield processed_node
 
-def spawn_worker_pool(num_workers: int) -> ProcessPoolExecutor:
+def spawn_worker_pool(
+        num_workers: int,
+        max_tasks_per_child: Optional[int] = None,
+    ) -> ProcessPoolExecutor:
     """Create the spawn-context process pool that `run_pipeline` runs batches on.
 
     Use "spawn": a forked worker can inherit a held lock (e.g. a logging
@@ -136,19 +140,26 @@ def spawn_worker_pool(num_workers: int) -> ProcessPoolExecutor:
     which also drops the GraphRAGConfig singleton's programmatically-set
     values - so propagate a picklable snapshot via the worker initializer.
 
-    The snapshot and the logging config are read when the pool is created, and
-    a worker applies them once, when it starts. A caller that keeps the pool
-    across batches therefore runs every batch with the configuration that was
-    in effect when the pool was created; a change made to GraphRAGConfig after
-    that reaches the workers only through a new pool.
+    The config snapshot and logging config are captured when the pool is
+    created and applied once per worker at start-up. A caller that reuses the
+    pool keeps that configuration for every batch; later `GraphRAGConfig`
+    changes need a new pool.
+
+    `max_tasks_per_child` replaces a worker after that many jobs, which bounds
+    how far memory held by a worker can grow over a long run. It needs Python
+    3.11 or later; on 3.10 it is ignored and a worker lives as long as the pool.
     """
     config_snapshot = GraphRAGConfig.get_config_snapshot()
     logging_config = _picklable_logging_config(get_applied_logging_config())
+    kwargs = {}
+    if max_tasks_per_child is not None and sys.version_info >= (3, 11):
+        kwargs['max_tasks_per_child'] = max_tasks_per_child
     return ProcessPoolExecutor(
         max_workers=num_workers,
         mp_context=multiprocessing.get_context('spawn'),
         initializer=_init_worker,
         initargs=(config_snapshot, logging_config),
+        **kwargs,
     )
 
 def node_batcher(

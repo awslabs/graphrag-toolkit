@@ -28,6 +28,12 @@ from llama_index.core.schema import TransformComponent, BaseNode
 
 logger = logging.getLogger(__name__)
 
+# A build worker is replaced after this many jobs (Python 3.11+). Each batch
+# gives a worker about one job, so a worker serves about this many batches:
+# memory it holds is released at least that often, and the run still starts
+# workers ten times less often than a pool per batch did.
+BUILD_WORKER_MAX_TASKS = 10
+
 class NodeFilter(TransformComponent):
       
     def __call__(self, nodes: List[BaseNode], **kwargs: Any) -> List[BaseNode]:
@@ -351,7 +357,7 @@ class BuildPipeline():
                 build_timestamp = int(time.time() * 1000)
 
                 if pool is None and self.num_workers > 1:
-                    pool = spawn_worker_pool(self.num_workers)
+                    pool = spawn_worker_pool(self.num_workers, max_tasks_per_child=BUILD_WORKER_MAX_TASKS)
 
                 num_source_docs_per_batch = math.ceil(len(source_documents)/self.num_workers)
                 source_doc_batches = iter_batch(source_documents, num_source_docs_per_batch)

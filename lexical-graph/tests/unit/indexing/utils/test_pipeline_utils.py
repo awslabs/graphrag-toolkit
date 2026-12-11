@@ -5,6 +5,7 @@ import asyncio
 import logging
 import multiprocessing
 import pickle
+import sys
 from concurrent.futures import ProcessPoolExecutor
 
 import pytest
@@ -26,6 +27,7 @@ from graphrag_toolkit.lexical_graph.logging import (
     get_applied_logging_config,
     set_logging_config,
 )
+from indexing.worker_pool_helpers import StampWorkerPid
 
 
 @pytest.fixture
@@ -42,16 +44,6 @@ def restore_logging():
     root.handlers[:] = saved_handlers
     root.setLevel(saved_level)
     graphrag_logging._applied_logging_config = saved_config
-
-
-class _StampWorkerPid(TransformComponent):
-    """Top-level so spawn can import it. Records which process ran the batch."""
-
-    def __call__(self, nodes, **kwargs):
-        import os
-        for node in nodes:
-            node.metadata['pid'] = os.getpid()
-        return nodes
 
 
 def _worker_reads_config(_):
@@ -466,11 +458,50 @@ class TestRunPipelineWithCallerPool:
         assert call_kwargs['mp_context'].get_start_method() == 'spawn'
         assert call_kwargs['initializer'] is _init_worker
 
+    def test_spawn_worker_pool_passes_max_tasks_per_child_on_python_3_11(self):
+        with patch('graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils.sys.version_info', (3, 11, 0)), \
+             patch('graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils.ProcessPoolExecutor') as mock_executor:
+            spawn_worker_pool(3, max_tasks_per_child=5)
+
+        assert mock_executor.call_args.kwargs['max_tasks_per_child'] == 5
+
+    def test_spawn_worker_pool_leaves_max_tasks_per_child_out_on_python_3_10(self):
+        """ProcessPoolExecutor on 3.10 has no max_tasks_per_child and would raise TypeError."""
+        with patch('graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils.sys.version_info', (3, 10, 14)), \
+             patch('graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils.ProcessPoolExecutor') as mock_executor:
+            spawn_worker_pool(3, max_tasks_per_child=5)
+
+        assert 'max_tasks_per_child' not in mock_executor.call_args.kwargs
+
+    def test_spawn_worker_pool_without_a_limit_passes_none(self):
+        with patch('graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils.ProcessPoolExecutor') as mock_executor:
+            spawn_worker_pool(3)
+
+        assert 'max_tasks_per_child' not in mock_executor.call_args.kwargs
+
+    @pytest.mark.skipif(sys.version_info < (3, 11), reason='max_tasks_per_child needs Python 3.11')
+    def test_a_real_pool_replaces_a_worker_after_max_tasks_per_child_jobs(self):
+        """With one job per worker, three runs of two jobs need more than the
+        pool's two processes."""
+        pipeline = IngestionPipeline(transformations=[StampWorkerPid()], disable_cache=True)
+
+        pids = set()
+        pool = spawn_worker_pool(2, max_tasks_per_child=1)
+        try:
+            for run in range(3):
+                batches = [[TextNode(text=f"{run}-{i}", id_=f"{run}-{i}")] for i in range(2)]
+                for node in run_pipeline(pipeline, batches, num_workers=2, executor=pool):
+                    pids.add(node.metadata['pid'])
+        finally:
+            pool.shutdown(wait=True)
+
+        assert len(pids) > 2
+
     def test_a_real_pool_is_reused_across_runs(self):
         """Three runs on one spawn pool of two workers run in at most two
         processes, none of them this one."""
         import os
-        pipeline = IngestionPipeline(transformations=[_StampWorkerPid()], disable_cache=True)
+        pipeline = IngestionPipeline(transformations=[StampWorkerPid()], disable_cache=True)
 
         pids = set()
         pool = spawn_worker_pool(2)

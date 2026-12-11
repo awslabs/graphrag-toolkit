@@ -3,8 +3,9 @@
 
 import pytest
 from unittest.mock import MagicMock, Mock, patch
-from llama_index.core.schema import TextNode, TransformComponent
-from graphrag_toolkit.lexical_graph.indexing.build.build_pipeline import BuildPipeline, NodeFilter
+from llama_index.core.schema import TextNode
+from graphrag_toolkit.lexical_graph.indexing.build.build_pipeline import BuildPipeline, NodeFilter, BUILD_WORKER_MAX_TASKS
+from indexing.worker_pool_helpers import StampWorkerPid
 
 
 class TestNodeFilter:
@@ -115,7 +116,7 @@ class TestBuildPipelineWorkerPool:
 
         spawn, pool = self._run(self._pipeline(2), 3, run_pipeline)
 
-        spawn.assert_called_once_with(2)
+        spawn.assert_called_once_with(2, max_tasks_per_child=BUILD_WORKER_MAX_TASKS)
         assert executors == [pool, pool, pool]
         pool.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
 
@@ -169,16 +170,6 @@ class TestBuildPipelineWorkerPool:
         spawn.assert_not_called()
 
 
-class _StampWorkerPid(TransformComponent):
-    """Top-level so spawn can import it. Records which process ran the job."""
-
-    def __call__(self, nodes, **kwargs):
-        import os
-        for node in nodes:
-            node.metadata['pid'] = os.getpid()
-        return nodes
-
-
 class TestBuildPipelineRealWorkerPool:
     """build() on a real two-worker spawn pool, with no mocked pool or run_pipeline."""
 
@@ -187,7 +178,7 @@ class TestBuildPipelineRealWorkerPool:
         from graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils import spawn_worker_pool
 
         with patch(f'{_BUILD}.multiprocessing.cpu_count', return_value=8):
-            pipeline = BuildPipeline(components=[_StampWorkerPid()], num_workers=2, batch_size=2)
+            pipeline = BuildPipeline(components=[StampWorkerPid()], num_workers=2, batch_size=2)
         pipeline._to_node_batches = lambda source_doc_batches, build_timestamp: [
             [TextNode(text=f'{build_timestamp}-{i}', id_=f'{build_timestamp}-{i}')]
             for i, _ in enumerate(source_doc_batches)
@@ -195,8 +186,8 @@ class TestBuildPipelineRealWorkerPool:
 
         pools = []
 
-        def spawn(num_workers):
-            pools.append(spawn_worker_pool(num_workers))
+        def spawn(num_workers, **kwargs):
+            pools.append(spawn_worker_pool(num_workers, **kwargs))
             return pools[-1]
 
         with patch(f'{_BUILD}.source_documents_from_source_types', side_effect=lambda inputs: list(inputs)), \
