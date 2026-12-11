@@ -106,7 +106,7 @@ config = ExtractionConfig.from_stages(
 )
 ```
 
-If you leave `SchemaFilterStage` out of the stage list, a schema with `strict=True` adds it after the last stage, provided a stage writes topics. A `SchemaFilterStage` inside a `FallbackExtractionStage` chain does not count, because it only sees the nodes that earlier stages in the chain failed. The log line `Custom extraction pipeline: ...` lists every stage that runs, including an added filter.
+If you leave `SchemaFilterStage` out of the stage list, a schema with `strict=True` adds it after the last stage, provided a stage writes topics. A `SchemaFilterStage` inside a `FallbackExtractionStage` chain does not count, because a chain runs each of its stages only on the nodes the stage before it failed, so the filter may not see every node. The log line `Custom extraction pipeline: ...` lists the top-level stages, including an added filter.
 
 With `strict=True`, the filter keeps an entity only if its type, or one of the type's aliases, is in the schema, and rewrites aliases to the type name. A fact with an object is kept when its subject and object types are in the schema and, if `relationship_types` is set, its predicate is listed. An attribute fact (subject and value, no object) is kept when its subject type is in the schema.
 
