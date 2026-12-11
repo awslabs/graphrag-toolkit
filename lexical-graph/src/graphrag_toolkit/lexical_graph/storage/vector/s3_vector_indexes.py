@@ -13,6 +13,7 @@ from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY
 from graphrag_toolkit.lexical_graph.storage.vector import VectorIndex, to_embedded_query
 from graphrag_toolkit.lexical_graph.storage.vector import VectorIndex
 from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
+from graphrag_toolkit.lexical_graph.errors import ConfigurationError
 from graphrag_toolkit.lexical_graph.utils.arg_utils import coalesce
 
 from llama_index.core.schema import TextNode
@@ -242,21 +243,18 @@ def check_vector_bucket(s3_vectors_client, bucket_name:str) -> bool:
             logger.error(f"Error while getting vector bucket: {str(e)}")
             raise
 
-    raise IndexError(f"Vector bucket '{bucket_name}' does not exist, but vector store is not writeable")
-    
-    # Create vector bucket using S3 Vectors API
-    # try:
-    #     s3_vectors_client.create_vector_bucket(
-    #         vectorBucketName=bucket_name
-    #     )
-    #     logger.debug(f'Created new bucket: {bucket_name}')
-    # except ClientError as create_error:
-    #     if create_error.response['Error']['Code'] == 'ConflictException':
-    #         logger.debug(f'Using existing bucket: {bucket_name}')
-    #     else:
-    #         raise
-    
-    # return bucket_name
+    # The toolkit does not create vector buckets (only the indexes inside one),
+    # so a missing bucket is a configuration error the caller has to fix.
+    region = getattr(getattr(s3_vectors_client, 'meta', None), 'region_name', None)
+    region_str = f" in region '{region}'" if isinstance(region, str) else ''
+
+    raise ConfigurationError(
+        f"S3 vector bucket '{bucket_name}' does not exist{region_str}. "
+        "The graphrag-toolkit does not create vector buckets: create the bucket "
+        "before indexing (for example, `aws s3vectors create-vector-bucket "
+        f"--vector-bucket-name {bucket_name}`) in the same AWS Region as the "
+        "application. Indexing creates the indexes inside the bucket."
+    )
 
 
 def create_vector_index(s3_vectors_client, bucket_name:str, index_name:str, kms_key_arn:str, dimension:int, distance_metric:str=None, writeable:bool=False) -> str:
@@ -486,8 +484,11 @@ class S3VectorIndex(VectorIndex):
     def client(self):
         if self._client is None:
             session = GraphRAGConfig.session
-            self._client = session.client('s3vectors')
-            self._init_index(self._client)
+            client = session.client('s3vectors')
+            # Cache the client only once the bucket and index check has passed,
+            # so a missing bucket fails every call, not just the first one.
+            self._init_index(client)
+            self._client = client
         return self._client
     
     def underlying_index_name(self) -> str:
