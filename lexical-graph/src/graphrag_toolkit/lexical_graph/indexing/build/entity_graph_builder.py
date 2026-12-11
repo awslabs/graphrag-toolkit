@@ -6,7 +6,7 @@ from typing import Any
 
 from graphrag_toolkit.lexical_graph.indexing.model import Fact, Entity
 from graphrag_toolkit.lexical_graph.storage.graph import GraphQueryOperation, GraphStore
-from graphrag_toolkit.lexical_graph.storage.graph.graph_utils import search_string_from, label_from, new_query_var, escape_cypher_label
+from graphrag_toolkit.lexical_graph.storage.graph.graph_utils import search_string_from, label_from, escape_cypher_label
 from graphrag_toolkit.lexical_graph.indexing.build.graph_builder import GraphBuilder
 from graphrag_toolkit.lexical_graph.indexing.constants import (
     COMPLEMENT_ENTITY_PROPERTIES,
@@ -52,10 +52,6 @@ _NO_ANNOTATIONS_WARNING_AFTER = 25
 # *string*, and the variable name is interpolated into it, so a per-call uuid
 # gives every fact its own batch of one. Both variables are local to a
 # single-statement query and cannot collide with anything.
-#
-# `insert_domain_entity` below keeps its `new_query_var()` deliberately: that call
-# is pre-existing, gated on `include_domain_labels`, and its own comment records
-# batching it as a separate future optimization.
 TYPED_SUBJECT_QUERY_VAR = 'typed_subject'
 TYPED_COMPLEMENT_QUERY_VAR = 'typed_complement'
 
@@ -479,21 +475,18 @@ class EntityGraphBuilder(GraphBuilder):
                     """Add the entity's domain label to the `__Entity__` node.
 
                     `label_from` passes `__...__` values through unescaped, so the
-                    label is escaped, the entity id is bound as a parameter (not
-                    inlined), and newlines are stripped from the `//` comment so a
-                    crafted label cannot terminate it and append further Cypher.
+                    label is escaped and the entity id is bound as a parameter
+                    (not inlined).
                     """
                     if entity.classification and entity.classification == LOCAL_ENTITY_CLASSIFICATION:
                         return
 
-                    # new_query_var() makes each query string unique, so this
-                    # UNWIND runs one row per call. Correct, but batching these
-                    # into a single multi-row UNWIND is a future optimization.
-                    e_var = new_query_var()
+                    # The query text depends only on the label, so every entity with
+                    # the same label shares one query and `GraphBatchClient` batches
+                    # them. The variable is fixed and the label is constant per query.
                     e_id = entity.entityId
                     e_label = escape_cypher_label(label_from(entity.classification or DEFAULT_CLASSIFICATION))
-                    e_comment = f'// awsqid:{e_id}-{e_label}'.replace('\r', ' ').replace('\n', ' ')
-                    query_e = f"UNWIND $params AS params MERGE ({e_var}:`__Entity__`{{{graph_client.node_id('entityId')}: params.entityId}}) SET {e_var} :`{e_label}` {e_comment}"
+                    query_e = f"UNWIND $params AS params MERGE (e:`__Entity__`{{{graph_client.node_id('entityId')}: params.entityId}}) SET e :`{e_label}`"
                     properties = self._to_params({
                         'entityId': e_id,
                         '_classification': entity.classification or DEFAULT_CLASSIFICATION,

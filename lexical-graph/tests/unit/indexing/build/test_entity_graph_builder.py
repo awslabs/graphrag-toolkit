@@ -101,3 +101,75 @@ class TestEntityGraphBuilderErrorHandling:
         builder.build(node, client, include_domain_labels=False, include_local_entities=False)
 
         assert not client.execute_query_with_retry.called
+
+
+class TestDomainLabelBatching:
+    """Domain-label inserts share one query per label so they batch."""
+
+    @staticmethod
+    def _fact_node(fact_id, subject_id, subject_class, object_id=None, object_class=None):
+        from llama_index.core.schema import TextNode
+        obj = None
+        if object_id:
+            obj = {'entityId': object_id, 'value': object_id, 'classification': object_class}
+        return TextNode(text='x', metadata={'fact': {
+            'factId': fact_id,
+            'subject': {'entityId': subject_id, 'value': subject_id, 'classification': subject_class},
+            'predicate': {'value': 'is'},
+            'object': obj,
+        }})
+
+    @staticmethod
+    def _client():
+        from graphrag_toolkit.lexical_graph.indexing.build.graph_batch_client import GraphBatchClient
+
+        class _Store:
+            def node_id(self, name):
+                return name
+
+        return GraphBatchClient(graph_client=_Store(), batch_writes_enabled=True, batch_write_size=100)
+
+    def _build(self, client, nodes):
+        for node in nodes:
+            EntityGraphBuilder().build(
+                node, client, include_domain_labels=True, include_local_entities=False
+            )
+
+    @staticmethod
+    def _domain(client):
+        return {q: p for q, p in client.batches.items() if ' SET e :`' in q}
+
+    def test_same_label_gives_one_batch_with_all_rows(self):
+        client = self._client()
+        self._build(client, [
+            self._fact_node('f1', 'ent-1', 'Company'),
+            self._fact_node('f2', 'ent-2', 'Company'),
+            self._fact_node('f3', 'ent-3', 'Company'),
+        ])
+        batches = self._domain(client)
+        assert len(batches) == 1
+        rows = next(iter(batches.values()))
+        assert rows == [
+            {'entityId': 'ent-1', '_classification': 'Company'},
+            {'entityId': 'ent-2', '_classification': 'Company'},
+            {'entityId': 'ent-3', '_classification': 'Company'},
+        ]
+
+    def test_query_text_is_stable_across_calls(self):
+        first, second = self._client(), self._client()
+        self._build(first, [self._fact_node('f1', 'ent-1', 'Company')])
+        self._build(second, [self._fact_node('f9', 'ent-9', 'Company')])
+        assert list(self._domain(first))
+        assert list(self._domain(first)) == list(self._domain(second))
+
+    def test_different_labels_give_different_queries(self):
+        client = self._client()
+        self._build(client, [
+            self._fact_node('f1', 'ent-1', 'Company', 'ent-2', 'Person'),
+            self._fact_node('f2', 'ent-3', 'Person'),
+        ])
+        batches = self._domain(client)
+        assert len(batches) == 2
+        by_label = {('Company' if '`Company`' in q else 'Person'): p for q, p in batches.items()}
+        assert [r['entityId'] for r in by_label['Company']] == ['ent-1']
+        assert [r['entityId'] for r in by_label['Person']] == ['ent-2', 'ent-3']
