@@ -208,6 +208,14 @@ class TestCustomPipelineIntegration:
         with pytest.raises(ValueError, match=setting):
             LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
 
+    def test_from_stages_refuses_a_batch_config(self):
+        """A config with custom stages must refuse a batch_config, which only the batch stages apply."""
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        extraction_config = ExtractionConfig.from_stages(stages=[LLMPropositionStage(), LLMTopicExtractionStage()])
+        with pytest.raises(ValueError, match='batch_config'):
+            LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config, batch_config=Mock()))
+
     def test_from_stages_with_no_stages_is_refused(self):
         """An empty stage list must be refused rather than fall back to the default pipeline."""
         from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
