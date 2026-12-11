@@ -86,11 +86,11 @@ class EntityFromTopStatementProvider(EntityProviderBase):
         
         cypher = f'''
         // Get entities for statement
-        MATCH (s)<-[:`__SUPPORTS__`]-(f)<-[:`__SUBJECT__`|`__OBJECT__`]-(entity)
+        MATCH (s:`__Statement__`)<-[:`__SUPPORTS__`]-(:`__Fact__`)<-[:`__SUBJECT__`|`__OBJECT__`]-(entity:`__Entity__`)
         WHERE {self.graph_store.node_id("s.statementId")} in $statementIds
         AND entity.class <> '__Local_Entity__'
         WITH DISTINCT entity
-        OPTIONAL MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->()
+        OPTIONAL MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)
         WITH entity, count(r) AS score ORDER BY score DESC
         RETURN {{
             {node_result('entity', self.graph_store.node_id('entity.entityId'), properties=['value', 'class'])},

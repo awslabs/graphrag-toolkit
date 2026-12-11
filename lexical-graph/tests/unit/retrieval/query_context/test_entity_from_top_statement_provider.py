@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 from llama_index.core.schema import QueryBundle
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
 from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
 from graphrag_toolkit.lexical_graph.retrieval.query_context import (
     entity_from_top_statement_provider as mod,
@@ -19,6 +21,14 @@ from graphrag_toolkit.lexical_graph.storage.graph.graph_store import NodeId
 from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import (
     DummyVectorIndex,
 )
+
+
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
 
 
 def _provider(topic_results=None, statement_results=None, entity_results=None,
@@ -100,3 +110,18 @@ class TestEntityFromTopStatementProvider:
         result = provider._get_entities_for_statement('stmt-1')
         assert len(result) == 1
         assert result[0].entity.entityId == 'e1'
+
+    def test_get_entities_for_statement_labels_every_node(self):
+        provider, store = _provider()
+        store.execute_query.side_effect = None
+        store.execute_query.return_value = []
+        provider._get_entities_for_statement('stmt-1')
+        cypher, parameters = store.execute_query.call_args.args
+        assert (
+            'MATCH (s:`__Statement__`)<-[:`__SUPPORTS__`]-(:`__Fact__`)'
+            '<-[:`__SUBJECT__`|`__OBJECT__`]-(entity:`__Entity__`)'
+        ) in cypher
+        assert 'OPTIONAL MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)' in cypher
+        assert '()' not in cypher
+        assert parameters == {'statementIds': ['stmt-1']}
+        _assert_tenant_labels(cypher, '__Statement__', '__Fact__', '__Entity__')
