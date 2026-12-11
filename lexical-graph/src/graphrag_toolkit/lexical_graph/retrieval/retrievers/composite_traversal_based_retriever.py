@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import inspect
 import logging
 import math
 import concurrent.futures
@@ -11,6 +12,7 @@ from typing import List, Type, Optional, Union, Iterator, Dict, Any
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.storage.graph import GraphStore
 from graphrag_toolkit.lexical_graph.storage.vector.vector_store import VectorStore
+from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever import TraversalBasedBaseRetriever
 from graphrag_toolkit.lexical_graph.retrieval.utils.query_decomposition import QueryDecomposition
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.entity_network_search import EntityNetworkSearch
@@ -44,11 +46,12 @@ class WeightedTraversalBasedRetriever:
             results. Defaults to 1.0.
         retriever_kwargs (Dict[str, Any]): Extra constructor keyword arguments, used only when
             `retriever` is a class (ignored for an instance). They override the composite's
-            defaults (e.g. `reranker`), but may not set `graph_store`, `vector_store`,
-            `filter_config`, `entity_contexts`, `processor_args`, `formatting_processors` or
-            `max_search_results`, which the composite always supplies (`processor_args` would replace
-            the weight, reranker and enrich_query settings; `max_search_results` is the weighted limit; `formatting_processors` is emptied on purpose so the composite
-            formats the merged results once). Keys given with an instance are ignored and logged.
+            defaults (e.g. `reranker`), but may not set the names in `RESERVED_RETRIEVER_KWARGS`,
+            which the composite always supplies. Keys given with an instance are ignored and logged.
+            A custom class must accept `**kwargs` and pass them to
+            `TraversalBasedBaseRetriever.__init__`, because the class form always receives every
+            `ProcessorArgs` key. Keys that are neither `ProcessorArgs` settings nor named
+            parameters of the class are logged as a warning at construction.
 
     Raises:
         TypeError: If `retriever_kwargs` is not a dict.
@@ -58,7 +61,8 @@ class WeightedTraversalBasedRetriever:
         TypeError: If `retriever` is neither a class nor a `BaseRetriever` instance (for example a string).
         TypeError: If `retriever` is a class that is not a `TraversalBasedBaseRetriever` subclass
             (pass an instance wrapped in `ExternalRetrieverAdapter` instead).
-        ValueError: If `retriever` is a class and `retriever_kwargs` sets a reserved key.
+        ValueError: If `retriever` is a class and `retriever_kwargs` sets a reserved key (checked
+            at construction and again each time the retriever is built).
     """
     retriever:TraversalBasedRetrieverType
     weight:float=1.0
@@ -100,18 +104,42 @@ class WeightedTraversalBasedRetriever:
                 f"subclass. Pass an instance wrapped in ExternalRetrieverAdapter({name}(...)) instead"
             )
 
-        clash = RESERVED_RETRIEVER_KWARGS & self.retriever_kwargs.keys()
-        if clash:
-            raise ValueError(
-                f"retriever_kwargs for {_retriever_name(self.retriever)} must not set {sorted(clash)}: "
-                'the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, '
-                'entity_contexts, processor_args, formatting_processors, max_search_results)'
-            )
+        _check_reserved_kwargs(self.retriever, self.retriever_kwargs)
+        _warn_unknown_kwargs(self.retriever, self.retriever_kwargs)
 
 def _retriever_name(retriever) -> str:
     return getattr(retriever, '__name__', None) or type(retriever).__name__
 
-# Always supplied by the composite (tenant-wrapped stores, filter_config with versioning, entity_contexts,
+def _check_reserved_kwargs(retriever, retriever_kwargs):
+    clash = RESERVED_RETRIEVER_KWARGS & retriever_kwargs.keys()
+    if clash:
+        raise ValueError(
+            f"retriever_kwargs for {_retriever_name(retriever)} must not set {sorted(clash)}: "
+            'the composite sets these'
+        )
+
+def _warn_unknown_kwargs(retriever, retriever_kwargs):
+    # Warning only: never raises and never changes what is passed to the retriever
+    try:
+        known = set(ProcessorArgs().to_dict())
+        for cls in retriever.__mro__:
+            init = cls.__dict__.get('__init__')
+            if init is None:
+                continue
+            params = inspect.signature(init).parameters.values()
+            known.update(p.name for p in params if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY))
+            if not any(p.kind == p.VAR_KEYWORD for p in params):
+                break
+        unknown = sorted(k for k in retriever_kwargs if k not in known)
+    except Exception:
+        return
+    if unknown:
+        logger.warning(
+            f"retriever_kwargs {unknown} for {_retriever_name(retriever)} are not ProcessorArgs settings "
+            'or named __init__ parameters, so they may have no effect'
+        )
+
+# Set by the composite, so retriever_kwargs may not set them (tenant-wrapped stores, filter_config with versioning, entity_contexts,
 # processor_args: it would replace the composite's weight, reranker and enrich_query settings;
 # formatting_processors: emptied on purpose, the composite formats the merged results once;
 # max_search_results: the weighted limit, so the weight always scales it)
@@ -225,22 +253,6 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
             extracted from the query input. The results include relevant search matches
             processed by the configured retrievers.
         """
-        def weighted_arg(v, weight, factor):
-            """
-            Represents a retrieval mechanism that relies on traversals across various components
-            within a query or document-based system. This class extends the functionality
-            provided by TraversalBasedBaseRetriever and customizes the search result retrieval
-            process by implementing a specific query evaluation mechanism.
-
-            Methods:
-                _get_search_results_for_query: Retrieves search results for a given query
-                                               bundle based on a customized scoring and
-                                               weighted approach.
-
-            """
-            multiplier = min(1, weight * factor)
-            return  math.ceil(v * multiplier)
-
         retrievers = []
 
         for wr in self.weighted_retrievers:
@@ -250,20 +262,19 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
             
             sub_args = self.args.to_dict()
 
-            #sub_args['intermediate_limit'] = weighted_arg(self.args.intermediate_limit, wr.weight, 2)
-            #sub_args['limit_per_query'] = weighted_arg(self.args.query_limit, wr.weight, 1)
             if self.args.max_search_results is not None:  # None means no cap, so the weight has nothing to scale
                 sub_args['max_search_results'] = math.ceil(self.args.max_search_results * wr.weight)
             sub_args['reranker'] = 'tfidf'
             sub_args['enrich_query'] = False
 
+            if not isinstance(wr.retriever, BaseRetriever):
+                # The field is mutable, so check again just before the kwargs are merged
+                _check_reserved_kwargs(wr.retriever, wr.retriever_kwargs)
+
             retriever = (wr.retriever if isinstance(wr.retriever, BaseRetriever) 
                          else wr.retriever(
                             self.graph_store, 
                             self.vector_store,
-                            # processors=[
-                            #     # No processing - just raw results
-                            # ],
                             entity_contexts=self.entity_contexts,
                             filter_config=self.filter_config,
                             **{
