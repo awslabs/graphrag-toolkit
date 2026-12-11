@@ -166,7 +166,7 @@ config = ExtractionConfig.from_stages(
 
 ## Writing Custom Stages
 
-For per-node logic, wrap a function in `CustomExtractionStage`. It returns a dict of metadata to add to the node; an exception marks only that node as failed:
+For per-node logic, wrap a function in `CustomExtractionStage`. It returns a dict of metadata to add to the node, and every key in it must be listed in `output_keys`; an exception marks only that node as failed:
 
 ```python
 from graphrag_toolkit.lexical_graph.indexing.extract import CustomExtractionStage
@@ -179,7 +179,7 @@ stage = CustomExtractionStage(extractor_fn=tag_language, output_keys=['language'
 
 Define the function in an importable module, not in a notebook cell or as a lambda or closure. Extraction runs in worker processes when `extraction_num_workers` is above 1, and those processes can only load a function they can import. Otherwise set `GraphRAGConfig.extraction_num_workers = 1`.
 
-Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage is tagged quarantined and adds nothing to the graph.
+Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage, or arrives already failed, is tagged quarantined and adds no topics unless an earlier stage already wrote them. The run still completes and logs one warning with the quarantined count. A re-run with build checkpoints does not retry quarantined nodes.
 
 For full control, implement the `ExtractionStage` ABC:
 
