@@ -7,6 +7,7 @@ title: Neptune Database Graph Store
   - [Overview](#overview)
   - [Creating a Neptune Database graph store](#creating-a-neptune-database-graph-store)
     - [Connecting to Neptune via a proxy](#connecting-to-neptune-via-a-proxy)
+    - [Running reads over Bolt](#running-reads-over-bolt)
 
 ### Overview
 
@@ -48,3 +49,29 @@ with GraphStoreFactory.for_graph_store(
     ) as graph_store:
     ...
 ```
+
+#### Running reads over Bolt
+
+To run read queries over Neptune's [Bolt endpoint](https://docs.aws.amazon.com/neptune/latest/userguide/access-graph-opencypher-bolt.html) instead of HTTPS, begin the connection string with `neptune-db+bolt://`. Writes still go over HTTPS. HTTPS remains the default.
+
+This option needs the neo4j Python driver, which the lexical-graph does not install:
+
+```bash
+pip install "neo4j>=6.4.1,<7"
+```
+
+```python
+from graphrag_toolkit.lexical_graph.storage import GraphStoreFactory
+
+neptune_connection_info = 'neptune-db+bolt://mydbcluster.cluster-123456789012.us-east-1.neptune.amazonaws.com:8182'
+
+with GraphStoreFactory.for_graph_store(neptune_connection_info) as graph_store:
+    ...
+```
+
+Limitations:
+
+  - Writes run over HTTPS. A query counts as a write if its text contains `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` or `CALL` anywhere, including in names, comments and strings.
+  - A read that returns a whole node, relationship or path runs again over HTTPS, because Neptune returns different ids for them over Bolt. Return properties and `id(n)` to keep such reads on Bolt.
+  - Query errors such as syntax errors are retried over Bolt, where Neptune reports them as a general database error. Over HTTPS the same error fails on the first attempt.
+  - Bolt reads ignore the `proxies` and `read_timeout` settings. The connection pool size follows `max_pool_connections`.

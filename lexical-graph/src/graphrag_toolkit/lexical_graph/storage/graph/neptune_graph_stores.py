@@ -11,6 +11,7 @@ import re
 import sys
 from botocore.config import Config
 from typing import Optional, Any, Callable, Tuple
+from urllib.parse import urlparse
 from importlib.metadata import version, PackageNotFoundError
 from dateutil.parser import parse
 
@@ -21,6 +22,7 @@ from llama_index.core.bridge.pydantic import PrivateAttr
 
 NEPTUNE_ANALYTICS = 'neptune-graph://'
 NEPTUNE_DATABASE = 'neptune-db://'
+NEPTUNE_DATABASE_BOLT = 'neptune-db+bolt://'
 NEPTUNE_DB_DNS = 'neptune.amazonaws.com'
 
 logger = logging.getLogger(__name__)
@@ -107,7 +109,13 @@ def format_id_for_neptune(id_name:str):
         return NodeId(parts[0], '`~id`', False)
     else:
         return NodeId(parts[1], f'id({parts[0]})', False)
-        
+
+def bolt_url_for(endpoint_url:str) -> str:
+    """Returns the Bolt URL for an HTTPS endpoint: the same host in lower case without user info, and the same port or 443."""
+    parsed = urlparse(endpoint_url)
+    host = f'[{parsed.hostname}]' if ':' in parsed.hostname else parsed.hostname
+    return f'bolt://{host}:{parsed.port or 443}'
+
 DEFAULT_MAX_POOL_CONNECTIONS = 32
 
 def create_config(config:Optional[str]=None):
@@ -265,8 +273,13 @@ class NeptuneDatabaseGraphStoreFactory(GraphStoreFactoryMethod):
             valid endpoint.
         """
         graph_endpoint = None
+        use_bolt = False
 
-        if graph_info.startswith(NEPTUNE_DATABASE):
+        # Checked first: a neptune-db+bolt:// string also matches the DNS checks below.
+        if graph_info.startswith(NEPTUNE_DATABASE_BOLT):
+            graph_endpoint = graph_info[len(NEPTUNE_DATABASE_BOLT):]
+            use_bolt = True
+        elif graph_info.startswith(NEPTUNE_DATABASE):
             graph_endpoint = graph_info[len(NEPTUNE_DATABASE):]
         elif graph_info.endswith(NEPTUNE_DB_DNS):
             graph_endpoint = graph_info
@@ -280,6 +293,14 @@ class NeptuneDatabaseGraphStoreFactory(GraphStoreFactoryMethod):
             if not endpoint_url:
                 endpoint_url = f'https://{graph_endpoint}' if ':' in graph_endpoint else f'https://{graph_endpoint}:{port}'
             config = kwargs.pop('config', {})
+            if use_bolt:
+                from graphrag_toolkit.lexical_graph.storage.graph.neptune_bolt_graph_store import NeptuneDatabaseBoltClient
+                return NeptuneDatabaseBoltClient(
+                    endpoint_url=endpoint_url,
+                    bolt_url=bolt_url_for(endpoint_url),
+                    log_formatting=get_log_formatting(kwargs),
+                    config=json.dumps(config)
+                )
             return NeptuneDatabaseClient(endpoint_url=endpoint_url, log_formatting=get_log_formatting(kwargs), config=json.dumps(config))
         else:
             return None
@@ -519,6 +540,10 @@ class NeptuneDatabaseClient(GraphStore):
         """
         return create_property_assigment_fn_for_neptune(key, value)
 
+    def _run_query(self, query, parameters):
+        """Sends the query, prefixed with its query_ref, and returns its result rows."""
+        return self.client.execute_open_cypher_query(openCypherQuery=query, parameters=json.dumps(parameters))['results']
+
     def _execute_query(self, cypher, parameters={}, correlation_id=None):
         """
         Executes an openCypher query using the provided query string and parameters,
@@ -547,14 +572,9 @@ class NeptuneDatabaseClient(GraphStore):
 
         start = time.time()
 
-        response =  self.client.execute_open_cypher_query(
-            openCypherQuery=request_log_entry_parameters.format_query_with_query_ref(cypher),
-            parameters=json.dumps(parameters)
-        )
-        
-        end = time.time()
+        results = self._run_query(request_log_entry_parameters.format_query_with_query_ref(cypher), parameters)
 
-        results = response['results']
+        end = time.time()
 
         if logger.isEnabledFor(logging.DEBUG):
             response_log_entry_parameters = self.log_formatting.format_log_entry(

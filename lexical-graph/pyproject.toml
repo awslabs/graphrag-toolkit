@@ -27,6 +27,9 @@ test = [
     # Optional at runtime; the PDF provider tests importorskip it and skip
     # silently without it. Pinned to keep CI reproducible.
     "pymupdf==1.28.2",
+    # Optional at runtime for neptune-db+bolt://; the Bolt store tests
+    # importorskip it. Pinned to keep CI reproducible.
+    "neo4j==6.4.1",
 ]
 dev = [
     "pre-commit>=3.5.0",
