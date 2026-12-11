@@ -115,7 +115,11 @@ def _offline():
     # Patch only the AWS-backed parts around the engine: LLM, embeddings, chunk store, keyword/entity lookup
     _Custom.instances, _Custom.results, _Spy.instances = [], [_result('only')], []
     _CustomB.instances = []
+    # The LLM and embedding model are set so the engine never builds a Bedrock client,
+    # which needs an AWS region (CI has none)
     with patch(f'{_ENGINE_MODULE}.LLMCache', autospec=True), \
+         patch.object(GraphRAGConfig, '_response_llm', MagicMock()), \
+         patch.object(GraphRAGConfig, '_embed_model', MagicMock()), \
          patch(f'{_ENGINE_MODULE}.to_embedded_query', side_effect=lambda q, _model: q), \
          patch(f'{_ENGINE_MODULE}.CompositeTraversalBasedRetriever', _Spy), \
          patch(f'{_BASE_MODULE}.ChunkStoreFactory'), \
