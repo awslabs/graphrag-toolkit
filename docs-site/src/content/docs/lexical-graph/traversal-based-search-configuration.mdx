@@ -157,7 +157,7 @@ query_engine = LexicalGraphQueryEngine.for_traversal_based_search(
 
 ##### Retriever weight
 
-To give a retriever less (or more) room than the others, wrap its class in `WeightedTraversalBasedRetriever` and set a `weight`. The weight scales that retriever's `max_search_results`: it gets `ceil(max_search_results * weight)` search results. The default weight is `1.0`, which leaves `max_search_results` as it is. The weight must be a number of 0 or more. A weight applies to a retriever class only. A retriever instance gets no weight.
+To give a retriever less (or more) room than the others, wrap its class in `WeightedTraversalBasedRetriever` and set a `weight`. The weight scales that retriever's `max_search_results`: it gets `ceil(max_search_results * weight)` search results. The default weight is `1.0`, which leaves `max_search_results` as it is. The weight must be a number of 0 or more. If `max_search_results` is `None` (no limit), the weight has nothing to scale, so a weight of 0 does not limit that retriever. A weight applies to a retriever class only. A retriever instance gets no weight.
 
 ```python
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch, EntityNetworkSearch, WeightedTraversalBasedRetriever

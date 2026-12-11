@@ -254,6 +254,12 @@ class _TraversalListConfig(_TraversalStub):
         return ['not', 'a', 'dict']
 
 
+class _TraversalMethodConfig(_TraversalStub):
+    # a plain method, not a classmethod: calling it on the class fails
+    def get_config(self):
+        return {'depth': 3}
+
+
 class _PlainRetriever(BaseRetriever):
     def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
         return [NodeWithScore(node=TextNode(text='hello'), score=1.0)]
@@ -294,6 +300,7 @@ def custom_modules():
         BadConfig=_TraversalBadConfig,
         NonJsonConfig=_TraversalNonJsonConfig,
         ListConfig=_TraversalListConfig,
+        MethodConfig=_TraversalMethodConfig,
         adapter=_ADAPTER,
         configured=_ConfiguredAdapter(_PlainRetriever()),
         plain_class=_PlainRetriever,
@@ -513,9 +520,30 @@ class TestCustomConfig:
         with pytest.raises(ValueError, match='custom:bench_custom_mod:NonJsonConfig'):
             get_retriever_config('custom:bench_custom_mod:NonJsonConfig')
 
+    def test_get_config_with_nan_fails_loudly(self, custom_modules):
+        with patch.object(_TraversalWithConfig, 'get_config', return_value={'score': float('nan')}):
+            with pytest.raises(ValueError, match='custom:bench_custom_mod:WithConfig'):
+                get_retriever_config('custom:bench_custom_mod:WithConfig')
+
     def test_get_config_that_is_not_a_dict_fails_loudly(self, custom_modules):
         with pytest.raises(ValueError, match='must return a dict'):
             get_retriever_config('custom:bench_custom_mod:ListConfig')
+
+    @pytest.mark.parametrize('attr', ['BadConfig', 'NonJsonConfig', 'ListConfig', 'MethodConfig'])
+    def test_broken_get_config_fails_when_the_engine_is_built(self, custom_modules, attr):
+        retriever_id = f'custom:bench_custom_mod:{attr}'
+        with pytest.raises(ValueError, match=f"get_config\\(\\) of retriever '{retriever_id}'"):
+            create_query_engine(retriever_id, MagicMock(), MagicMock())
+
+    def test_plain_method_get_config_error_says_how_to_fix_it(self, custom_modules):
+        with pytest.raises(ValueError, match='classmethod'):
+            create_query_engine('custom:bench_custom_mod:MethodConfig', MagicMock(), MagicMock())
+
+    def test_good_get_config_is_called_once_per_resolve(self, custom_modules):
+        with patch.object(_TraversalWithConfig, 'get_config', return_value={'depth': 3}) as spy:
+            config = get_retriever_config('custom:bench_custom_mod:WithConfig')
+        assert spy.call_count == 1
+        assert config['hyperparameters']['custom'] == {'depth': 3}
 
 
 def _readme_modules():

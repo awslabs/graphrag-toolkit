@@ -591,7 +591,7 @@ retriever = ExternalRetrieverAdapter(FixedTextRetriever(), max_results=5)
 
 Use it with `BENCHMARK_RETRIEVER=custom:my_adapters:retriever`. An instance gets no weight, so `max_results` caps how many results it adds.
 
-`metrics_summary.json` records the retriever under `retriever_config`: `module`, `attribute`, `kind` (`class` or `instance`), `weight` (`null` for an instance), the search settings the harness applies, and, when the object has a `get_config()` that returns a JSON-serializable dict, that dict under `custom`. A `get_config()` that raises or returns anything else stops the run with a `ValueError`.
+`metrics_summary.json` records the retriever under `retriever_config`: `module`, `attribute`, `kind` (`class` or `instance`), `weight` (`null` for an instance), the search settings the harness applies, and, when the object has a `get_config()` that returns a JSON-serializable dict, that dict under `custom`. A `get_config()` that raises or returns anything else stops the run with a `ValueError` before the queries start.
 
 ## Monitoring
 

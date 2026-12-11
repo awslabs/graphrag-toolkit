@@ -99,17 +99,20 @@ def is_custom_retriever_id(retriever_id: str) -> bool:
     return isinstance(retriever_id, str) and retriever_id.startswith(CUSTOM_RETRIEVER_PREFIX)
 
 
-def _resolve_custom_retriever(retriever_id: str) -> Tuple[str, str, Any, str]:
+def _resolve_custom_retriever(retriever_id: str) -> Tuple[str, str, Any, str, Optional[dict]]:
     """Import the object a ``custom:`` id names.
 
-    Returns ``(module, attribute, obj, kind)`` where kind is ``'class'`` (a
-    ``TraversalBasedBaseRetriever`` subclass) or ``'instance'`` (any ``BaseRetriever``).
+    Returns ``(module, attribute, obj, kind, custom)`` where kind is ``'class'`` (a
+    ``TraversalBasedBaseRetriever`` subclass) or ``'instance'`` (any ``BaseRetriever``),
+    and custom is the dict from the object's ``get_config()`` (None when it has none).
+    ``get_config()`` runs here, once, so a broken one fails before any query is run.
 
     The import runs the module's code, so ``BENCHMARK_RETRIEVER`` must come from
     whoever runs the benchmark.
 
     Raises:
-        ValueError: The id is malformed, or the module or attribute cannot be found.
+        ValueError: The id is malformed, the module or attribute cannot be found, or
+            ``get_config()`` fails or does not return a JSON-serialisable dict.
         TypeError: The attribute is neither of the accepted kinds.
     """
     match = _CUSTOM_ID_PATTERN.fullmatch(retriever_id)
@@ -135,9 +138,13 @@ def _resolve_custom_retriever(retriever_id: str) -> Tuple[str, str, Any, str]:
         ) from e
 
     if isinstance(obj, type) and issubclass(obj, TraversalBasedBaseRetriever):
-        return module_name, attr, obj, 'class'
-    if isinstance(obj, BaseRetriever):
-        return module_name, attr, obj, 'instance'
+        kind = 'class'
+    elif isinstance(obj, BaseRetriever):
+        kind = 'instance'
+    else:
+        kind = None
+    if kind:
+        return module_name, attr, obj, kind, _call_get_config(retriever_id, obj)
 
     hint = ''
     if (isinstance(obj, type) and issubclass(obj, BaseRetriever)) or hasattr(obj, 'retrieve'):
@@ -146,6 +153,27 @@ def _resolve_custom_retriever(retriever_id: str) -> Tuple[str, str, Any, str]:
         f"Retriever '{retriever_id}' resolves to {obj!r}, which is not accepted. Use a "
         f"TraversalBasedBaseRetriever subclass, or an instance of a BaseRetriever.{hint}"
     )
+
+
+def _call_get_config(retriever_id: str, obj: Any) -> Optional[dict]:
+    """Call ``obj.get_config()`` if it has one; it must return a JSON-serialisable dict."""
+    get_config = getattr(obj, 'get_config', None)
+    if not callable(get_config):
+        return None
+    try:
+        custom = get_config()
+        json.dumps(custom, allow_nan=False)
+    except Exception as e:
+        raise ValueError(
+            f"get_config() of retriever '{retriever_id}' failed: {type(e).__name__}: {e}. "
+            "It must be a classmethod (for a class) or a method (for an instance) that takes no arguments"
+        ) from e
+    if not isinstance(custom, dict):
+        raise ValueError(
+            f"get_config() of retriever '{retriever_id}' must return a dict, "
+            f"got {type(custom).__name__}"
+        )
+    return custom
 
 
 def _custom_retriever_entry(obj: Any, kind: str):
@@ -167,7 +195,7 @@ def _traversal_engine_for(entry, graph_store, vector_store, llm=None) -> Lexical
 
 
 def _custom_retriever_config(retriever_id: str, response_llm: str) -> dict:
-    module_name, attr, obj, kind = _resolve_custom_retriever(retriever_id)
+    module_name, attr, obj, kind, custom = _resolve_custom_retriever(retriever_id)
     hyperparameters = {
         'module': module_name,
         'attribute': attr,
@@ -176,20 +204,7 @@ def _custom_retriever_config(retriever_id: str, response_llm: str) -> dict:
         'weight': 1.0 if kind == 'class' else None,
         **_SUB_RETRIEVER_PROCESSOR_ARGS,
     }
-    get_config = getattr(obj, 'get_config', None)
-    if callable(get_config):
-        try:
-            custom = get_config()
-            json.dumps(custom)
-        except Exception as e:
-            raise ValueError(
-                f"get_config() of retriever '{retriever_id}' failed: {type(e).__name__}: {e}"
-            ) from e
-        if not isinstance(custom, dict):
-            raise ValueError(
-                f"get_config() of retriever '{retriever_id}' must return a dict, "
-                f"got {type(custom).__name__}"
-            )
+    if custom is not None:
         hyperparameters['custom'] = custom
     return {
         'retriever_id': retriever_id,
@@ -233,7 +248,7 @@ def create_query_engine(
             TraversalBasedBaseRetriever subclass or a BaseRetriever instance.
     """
     if is_custom_retriever_id(retriever_id):
-        _, _, obj, kind = _resolve_custom_retriever(retriever_id)
+        _, _, obj, kind, _ = _resolve_custom_retriever(retriever_id)
         return _traversal_engine_for(
             _custom_retriever_entry(obj, kind), graph_store, vector_store, llm=llm
         )

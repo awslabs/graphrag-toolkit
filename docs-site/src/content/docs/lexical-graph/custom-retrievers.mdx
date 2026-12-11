@@ -32,11 +32,10 @@ Use the class form or the adapter. The instance form is for special cases.
 
 ### Quick start
 
-The examples on this page run in order, and later ones use names from earlier ones. They assume that `graph_store` and `vector_store` already exist, as in [Traversal-Based Search](/graphrag-toolkit/lexical-graph/traversal-based-search/#example). The examples that call `retrieve` or `query` need the same model access as any other search (Amazon Bedrock by default): the engine calls the LLM to find keywords for the question, even when it only has an adapter.
+Later examples use names from earlier ones. They assume that `graph_store` and `vector_store` already exist, as in [Traversal-Based Search](/graphrag-toolkit/lexical-graph/traversal-based-search/#example). The examples that call `retrieve` or `query` need the same model access as any other search (Amazon Bedrock by default): the engine calls the LLM to find keywords for the question, even when it only has an adapter.
 
 The most common case is a retriever you already have. Wrap it in `ExternalRetrieverAdapter` and add it to the `retrievers` list:
 
-{/* runnable */}
 ```python
 from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.schema import NodeWithScore, TextNode
@@ -97,7 +96,6 @@ The engine builds your class for you, for each query. It passes these constructo
 
 Pass all of them on to `super().__init__()`. Take your own settings as named arguments, so they do not reach `super()`.
 
-{/* runnable */}
 ```python
 from typing import List
 
@@ -167,13 +165,12 @@ A query with no such label, or with the label written without backticks, is not 
 
 The weight scales `max_search_results` for that retriever. With `weight=0.5` and the default `max_search_results` of 5, your retriever gets 3. If `max_search_results` is `None` (no limit), the weight has nothing to scale, and your retriever gets `None` too.
 
-A weight must be a number of 0 or more. A negative, `NaN`, infinite, text or `bool` weight raises a `ValueError` when you build the `WeightedTraversalBasedRetriever`. A weight of 0 gives that retriever no results.
+A weight must be a number of 0 or more. A negative, `NaN`, infinite, text or `bool` weight raises a `ValueError` when you build the `WeightedTraversalBasedRetriever`. A weight of 0 gives that retriever no results only while `max_search_results` is set. If `max_search_results` is `None`, there is no cap to scale, so a weight of 0 does not limit that retriever.
 
-`retriever_kwargs` are extra constructor arguments for your class. They win over the values the composite sets, for example `max_search_results`. If you set `max_search_results` there, the weight no longer has any effect on that retriever.
+`retriever_kwargs` are extra constructor arguments for your class. They win over some of the values the composite sets, for example `reranker`.
 
-Six names are reserved: `graph_store`, `vector_store`, `filter_config`, `entity_contexts`, `processor_args` and `formatting_processors`. The toolkit always supplies them. If you set one for a class, `WeightedTraversalBasedRetriever(...)` raises a `ValueError` as soon as you build it. You do not have to wait for a query:
+Seven names are reserved: `graph_store`, `vector_store`, `filter_config`, `entity_contexts`, `processor_args`, `formatting_processors` and `max_search_results`. The toolkit always supplies them, so a `retriever_kwargs` entry can never replace the limit that the weight sets. If you set one for a class, `WeightedTraversalBasedRetriever(...)` raises a `ValueError` as soon as you build it. You do not have to wait for a query:
 
-{/* runnable */}
 ```python
 try:
     WeightedTraversalBasedRetriever(LongTopicsSearch, retriever_kwargs={'graph_store': graph_store})
@@ -182,7 +179,7 @@ except ValueError as e:
 ```
 
 ```text
-retriever_kwargs for LongTopicsSearch must not set ['graph_store']: the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, entity_contexts, processor_args, formatting_processors)
+retriever_kwargs for LongTopicsSearch must not set ['graph_store']: the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, entity_contexts, processor_args, formatting_processors, max_search_results)
 ```
 
 `retriever_kwargs` must be a dict. Anything else raises a `TypeError`.
@@ -213,13 +210,12 @@ Use the adapter inside `for_traversal_based_search(retrievers=[...])`. Do not pa
 
 Do not wrap a built-in retriever in the adapter. Pass its class instead.
 
-A retriever class that is not a `TraversalBasedBaseRetriever` subclass, such as a plain LlamaIndex retriever class, raises a `TypeError` when you build the `WeightedTraversalBasedRetriever`. The composite builds classes with graph arguments, which only graph retrievers accept. Pass an instance wrapped in the adapter instead: `ExternalRetrieverAdapter(your_retriever)`.
+A retriever class that is not a `TraversalBasedBaseRetriever` subclass, such as a plain LlamaIndex retriever class, raises a `TypeError` when you build the `WeightedTraversalBasedRetriever`. An entry in `retrievers` that is neither a class nor a `BaseRetriever` instance, for example a string or an int, raises a `TypeError` when the composite is built. The composite builds classes with graph arguments, which only graph retrievers accept. Pass an instance wrapped in the adapter instead: `ExternalRetrieverAdapter(your_retriever)`.
 
 ### The node contract
 
 The composite expects each node of a retriever to hold a `SearchResult` as JSON text in `node.text`. The adapter writes this for you. If you write your own `BaseRetriever` instance, you must write it yourself. The smallest valid text is:
 
-{/* runnable */}
 ```python
 from graphrag_toolkit.lexical_graph.retrieval.model import SearchResult
 
@@ -239,11 +235,12 @@ SearchResult.model_validate_json('''
 | `topics[].statements` | Optional list. Each item is a string, or an object with a `statement` string. |
 | `score` | Optional number. A string such as `"0.5"` is not valid. |
 
+A node's `source` must be an object. A string `source` is rejected in every composite, even when the retriever applies no processors.
+
 The model is strict: values are not converted to other types. Extra fields are ignored without a message, so a typo in an optional field name is silent.
 
 If a node is not valid, the first query fails with a `ValueError` that names the retriever, the position of the node and the field. The message shows at most the first 200 characters of the node text. For example, a retriever that returns plain text:
 
-{/* runnable */}
 ```python
 class PlainTextRetriever(BaseRetriever):
     def _retrieve(self, query_bundle):
@@ -283,13 +280,12 @@ The engine warns you with a `UserWarning` when a setting will not be applied. Th
 
 | Instance | Warns when |
 |---|---|
-| A subclass of `TraversalBasedBaseRetriever` | The tenant is not the default tenant and the instance's stores are not scoped to that tenant |
+| A subclass of `TraversalBasedBaseRetriever` | The tenant of the instance's store wrappers is not the engine's tenant. The default tenant counts too, and a store with no wrapper counts as the default tenant |
 | A subclass of `TraversalBasedBaseRetriever` | Its `filter_config` is not the engine's, for example when versioning is on |
 | Any instance | `weight` is not `1.0` |
 | Any instance | `retriever_kwargs` is not empty |
-| An instance that is not a `TraversalBasedBaseRetriever`, such as the adapter, with default weight and no `retriever_kwargs` | Never |
+| An instance that is not a `TraversalBasedBaseRetriever`, such as the adapter, with default weight and no `retriever_kwargs` | Never. It gets no tenant or versioning check, because the toolkit cannot scope or version what it wraps. It must scope itself |
 
-{/* runnable warns */}
 ```python
 instance = LongTopicsSearch(graph_store, vector_store, min_length=30)
 
@@ -312,8 +308,8 @@ An instance of a `TraversalBasedBaseRetriever` also needs `formatting_processors
 ### Multi-tenancy
 
   - **Class form.** The graph store rewrites the toolkit's labels for the tenant, as it does for the built-in retrievers. Your queries must follow [the label rule](#the-label-rule). The vector store is wrapped for the tenant, and its indexes are marked not writable. Treat it as read only: do not write to it or delete from it.
-  - **Adapter.** The toolkit does not scope what the wrapped retriever reads. A tenant id on the engine does not change it. Build the wrapped retriever over an index that holds only that tenant's data. The engine does not warn about this case.
-  - **Instance form.** No scoping. See the warning above.
+  - **Adapter.** The toolkit does not scope or version what the wrapped retriever reads. A tenant id on the engine does not change it. Build the wrapped retriever over an index that holds only that tenant's data. The engine does not check this case, so the retriever must scope itself.
+  - **Instance form.** No scoping. The engine warns when the tenant of the instance's store wrappers differs from the engine's tenant. See the warning above.
   - A class that ignores the stores it is given and opens its own connection is not scoped. That is your responsibility.
 
 This page does not promise more vector-side isolation than the built-in retrievers have.
@@ -324,7 +320,6 @@ This page does not promise more vector-side isolation than the built-in retrieve
   - **Adapter.** Results have default versioning, so they always count as current. With `VersioningMode.PREVIOUS`, the adapter results are dropped. With `VersioningMode.AT_TIMESTAMP`, they are kept.
   - **`LexicalGraphQueryEngine(retriever=...)`.** This form applies no versioning. Use `for_traversal_based_search` if you need it.
 
-{/* runnable */}
 ```python
 from graphrag_toolkit.lexical_graph.versioning import VersioningConfig, VersioningMode
 
@@ -346,7 +341,6 @@ In the example above, the source is printed as `Refund policy (faq.md)`: both me
 
 To control this, pass a `source_formatter` to `for_traversal_based_search`. Build it with `source_info_keys([...])` or `source_info_template(...)` from `graphrag_toolkit.lexical_graph.retrieval.processors.format_sources`:
 
-{/* runnable */}
 ```python
 from graphrag_toolkit.lexical_graph.retrieval.processors.format_sources import source_info_keys
 
@@ -369,7 +363,6 @@ The composite calls your retriever from several threads. The adapter calls the w
 
 To test a class-form retriever, build it by hand with a fake graph store and call `do_graph_search`. No AWS is needed:
 
-{/* runnable */}
 ```python
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 
