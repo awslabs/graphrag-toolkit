@@ -216,4 +216,4 @@ The `PipelineBuilder` validates that `input_keys()` are available (from initial 
 
 When `ExtractionConfig.from_stages()` is not used, the existing default pipeline (LLM propositions → topic extraction) is used unchanged. All existing code continues to work without modification.
 
-The stages path does not apply `ExtractionConfig` settings such as `ontology`, `preferred_entity_classifications`, the prompt templates or `extraction_llm`. A config that sets them alongside stages raises a `ValueError`; configure those on the stage instances instead.
+The stages path does not apply `ExtractionConfig` settings such as `ontology`, `preferred_entity_classifications`, the prompt templates, `extraction_llm` or the indexing config's `batch_config`. A config that sets them alongside stages raises a `ValueError`; configure those on the stage instances instead.
