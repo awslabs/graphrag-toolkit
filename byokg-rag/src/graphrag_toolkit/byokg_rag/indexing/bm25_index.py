@@ -21,10 +21,38 @@ QUERY_STOPWORDS = frozenset(
     'on or that the their this to was were what when where which who whom whose why with'.split())
 
 
+def _in_word(char: str) -> bool:
+    """Whether char belongs to the word around it.
+
+    Like \\w, plus the marks and the joiners that sit inside a word in scripts such as
+    Devanagari or Persian: a vowel sign is a code point of its own and NFC does not
+    compose it, and a zero-width non-joiner is part of the word it joins. The same rule
+    as indexing/fuzzy_string.py's _in_word(), so both tokenizers agree.
+    """
+    return char.isalnum() or unicodedata.category(char)[0] == 'M' or char in '\u200c\u200d'
+
+
 def tokenize(text: str) -> List[str]:
     """Lowercased runs of letters or digits: 'award received (1990)' -> ['award', 'received', '1990'].
-    NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one."""
-    return _TOKEN.findall(unicodedata.normalize('NFC', text.casefold()))
+    NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one.
+
+    A mark or a joiner stays inside the word it sits in. Read as a word break, a
+    Devanagari vowel sign would make 'का' and 'कि' the same term, 'क', and leave 'हिन्दी'
+    as bare consonants, and a zero-width non-joiner would split a Persian word in two."""
+    folded = unicodedata.normalize('NFC', text.casefold())
+    if folded.isascii():  # no marks or joiners to keep, and the common case by far
+        return _TOKEN.findall(folded)
+    tokens: List[str] = []
+    word: List[str] = []
+    for char in folded:
+        if _in_word(char):
+            word.append(char)
+        elif word:
+            tokens.append(''.join(word))
+            word = []
+    if word:
+        tokens.append(''.join(word))
+    return tokens
 
 
 class BM25Index:
