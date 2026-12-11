@@ -39,7 +39,7 @@ def batch_extract_and_load():
         bucket_name='my-bucket',
         key_prefix='batch-extract',
         role_arn='arn:aws:iam::111111111111:role/my-batch-inference-role',
-        max_batch_size=40000
+        max_batch_size=3000
     )
 
     indexing_config = IndexingConfig(batch_config=batch_config)
@@ -66,7 +66,7 @@ def batch_extract_and_load():
 batch_extract_and_load()
 ```
 
-When using batch extraction, update the `GraphRAGConfig.extraction_batch_size` configuration parameter so that a large number of source documents are passed to a batch inference job in a single batch. In the example above, `GraphRAGConfig.extraction_batch_size` has been set to `1000`, meaning that 1000 source documents will be chunked simultaneously, and these chunks then sent to the batch inference job. If there are 10-50 chunks per document, the batch inference job here will process several thousand records in a single batch, up to a maximum of 40,000 records (the configured `max_batch_size` value).
+When using batch extraction, update the `GraphRAGConfig.extraction_batch_size` configuration parameter so that enough source documents are passed to batch extraction to fill its batch inference jobs. In the example above, `GraphRAGConfig.extraction_batch_size` has been set to `1000`, meaning that 1000 source documents will be chunked simultaneously. If there are 10-50 chunks per document, that gives 10,000-50,000 records, which are split into batch inference jobs of up to 3,000 records each (the configured `max_batch_size` value).
 
 ### Setup
 
