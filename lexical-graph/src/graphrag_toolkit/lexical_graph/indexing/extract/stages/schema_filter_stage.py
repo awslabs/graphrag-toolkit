@@ -12,8 +12,14 @@ from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import Ext
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.constants import TOPICS_KEY
 from graphrag_toolkit.lexical_graph.indexing.model import TopicCollection
+from graphrag_toolkit.lexical_graph.indexing.utils.topic_utils import format_value
 
 logger = logging.getLogger(__name__)
+
+
+def _type_key(name) -> str:
+    """Lowercases a type name and maps `_` to a space, as the parser does, so schema and parsed names compare equal."""
+    return format_value(name).lower()
 
 
 class SchemaFilter(TransformComponent):
@@ -29,22 +35,22 @@ class SchemaFilter(TransformComponent):
 
         canonical_types = {}
         for name, config in self.extraction_schema.entity_types.items():
-            canonical_types[name.lower()] = name
+            canonical_types[_type_key(name)] = name
             for alias in config.aliases:
-                canonical_types[alias.lower()] = name
+                canonical_types[_type_key(alias)] = name
 
-        allowed_relationships = {r.upper() for r in self.extraction_schema.relationship_types} if self.extraction_schema.relationship_types else None
+        allowed_relationships = {_type_key(r) for r in self.extraction_schema.relationship_types} if self.extraction_schema.relationship_types else None
 
         def conforms(entity) -> bool:
             """Rewrite an alias to its schema name; False if the type is not in the schema."""
-            canonical = canonical_types.get((entity.classification or '').lower())
+            canonical = canonical_types.get(_type_key(entity.classification))
             if canonical is None:
                 return False
             entity.classification = canonical
             return True
 
         def keep_fact(fact) -> bool:
-            if allowed_relationships and fact.object is not None and fact.predicate.value.upper() not in allowed_relationships:
+            if allowed_relationships and fact.object is not None and _type_key(fact.predicate.value) not in allowed_relationships:
                 return False
             if canonical_types:
                 if not conforms(fact.subject):

@@ -268,3 +268,43 @@ class TestSchemaFilterFactEntityTypes:
             fact(('Alice', 'Person'), 'KNOWS', ('Bob', 'Person')),
         ])
         assert [f.predicate.value for f in kept] == ['AGE', 'KNOWS']
+
+
+class TestSchemaFilterAfterParsing:
+    """Schema names must match what parse_extracted_topics produces from the same model output."""
+
+    RAW = """topic: Staff
+entities:
+Jane Doe|Person
+Acme|Company
+Chief Engineer|Job_Title
+proposition: Jane Doe works for Acme as Chief Engineer
+entity-entity relationships:
+Jane Doe|WORKS_FOR|Acme
+Jane Doe|HAS_TITLE|Chief Engineer
+Jane Doe|KNOWS|Acme
+"""
+
+    def filtered(self, schema):
+        from graphrag_toolkit.lexical_graph.indexing.utils.topic_utils import parse_extracted_topics
+
+        topics, _ = parse_extracted_topics(self.RAW)
+        node = make_topic_node(topics.model_dump())
+        SchemaFilter(extraction_schema=schema)([node])
+        return TopicCollection(**node.metadata[TOPICS_KEY]).topics[0]
+
+    def test_relationship_types_with_underscores_match_parsed_predicates(self):
+        """A relationship type written with underscores must keep the facts the parser produced for it."""
+        schema = ExtractionSchema(
+            entity_types={'Person': EntityTypeConfig(), 'Company': EntityTypeConfig(), 'JOB_TITLE': EntityTypeConfig()},
+            relationship_types=['WORKS_FOR', 'HAS_TITLE'],
+            strict=True,
+        )
+        facts = self.filtered(schema).statements[0].facts
+        assert [f.predicate.value for f in facts] == ['WORKS FOR', 'HAS TITLE']
+
+    def test_entity_types_with_underscores_match_parsed_classifications(self):
+        """An entity type written with underscores must keep the entities the parser classified as it."""
+        schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig(), 'JOB_TITLE': EntityTypeConfig()}, strict=True)
+        entities = self.filtered(schema).entities
+        assert [(e.value, e.classification) for e in entities] == [('Jane Doe', 'Person'), ('Chief Engineer', 'JOB_TITLE')]
