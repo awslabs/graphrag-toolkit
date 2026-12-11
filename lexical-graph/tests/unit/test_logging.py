@@ -86,6 +86,12 @@ class TestLoggerInitialization:
         assert 'filters' in BASE_LOGGING_CONFIG
         assert 'formatters' in BASE_LOGGING_CONFIG
         assert 'handlers' in BASE_LOGGING_CONFIG
+
+    def test_base_config_excludes_neo4j_driver_logs(self):
+        """The neo4j driver logs queries with their parameters, so it must be excluded at INFO and DEBUG like boto."""
+        excluded = BASE_LOGGING_CONFIG['filters']['moduleFilter']['excluded_modules']
+        assert 'neo4j' in excluded[logging.INFO]
+        assert 'neo4j' in excluded[logging.DEBUG]
         assert 'loggers' in BASE_LOGGING_CONFIG
 
 

@@ -109,7 +109,13 @@ def format_id_for_neptune(id_name:str):
         return NodeId(parts[0], '`~id`', False)
     else:
         return NodeId(parts[1], f'id({parts[0]})', False)
-        
+
+def bolt_url_for(endpoint_url:str) -> str:
+    """Returns the Bolt URL for an HTTPS endpoint: the same host in lower case without user info, and the same port or 443."""
+    parsed = urlparse(endpoint_url)
+    host = f'[{parsed.hostname}]' if ':' in parsed.hostname else parsed.hostname
+    return f'bolt://{host}:{parsed.port or 443}'
+
 DEFAULT_MAX_POOL_CONNECTIONS = 32
 
 def create_config(config:Optional[str]=None):
@@ -291,7 +297,7 @@ class NeptuneDatabaseGraphStoreFactory(GraphStoreFactoryMethod):
                 from graphrag_toolkit.lexical_graph.storage.graph.neptune_bolt_graph_store import NeptuneDatabaseBoltClient
                 return NeptuneDatabaseBoltClient(
                     endpoint_url=endpoint_url,
-                    bolt_url=f'bolt://{urlparse(endpoint_url).netloc}',
+                    bolt_url=bolt_url_for(endpoint_url),
                     log_formatting=get_log_formatting(kwargs),
                     config=json.dumps(config)
                 )
@@ -534,8 +540,8 @@ class NeptuneDatabaseClient(GraphStore):
         """
         return create_property_assigment_fn_for_neptune(key, value)
 
-    def _run_query(self, cypher, query, parameters):
-        """Sends the query, prefixed with its query_ref, and returns its result rows. cypher is the query without the prefix."""
+    def _run_query(self, query, parameters):
+        """Sends the query, prefixed with its query_ref, and returns its result rows."""
         return self.client.execute_open_cypher_query(openCypherQuery=query, parameters=json.dumps(parameters))['results']
 
     def _execute_query(self, cypher, parameters={}, correlation_id=None):
@@ -566,7 +572,7 @@ class NeptuneDatabaseClient(GraphStore):
 
         start = time.time()
 
-        results = self._run_query(cypher, request_log_entry_parameters.format_query_with_query_ref(cypher), parameters)
+        results = self._run_query(request_log_entry_parameters.format_query_with_query_ref(cypher), parameters)
 
         end = time.time()
 

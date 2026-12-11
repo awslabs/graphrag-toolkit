@@ -353,6 +353,7 @@ from graphrag_toolkit.lexical_graph.storage.graph.neptune_graph_stores import (
     DEFAULT_MAX_POOL_CONNECTIONS,
     NEPTUNE_DB_DNS,
     NeptuneDatabaseClient,
+    bolt_url_for,
     create_config,
     create_property_assigment_fn_for_neptune,
     format_id_for_neptune,
@@ -460,6 +461,41 @@ class TestNeptuneDatabaseFactoryEndpointHandling:
             endpoint_url='https://override.example.com',
         )
         assert result.endpoint_url == 'https://override.example.com'
+
+    def test_plain_neptune_db_scheme_creates_https_only_client(self):
+        result = NeptuneDatabaseGraphStoreFactory().try_create(f'neptune-db://cluster.abc.{NEPTUNE_DB_DNS}')
+        assert type(result) is NeptuneDatabaseClient
+
+    def test_bolt_scheme_creates_bolt_client_with_both_endpoints(self):
+        pytest.importorskip('neo4j')
+        from graphrag_toolkit.lexical_graph.storage.graph.neptune_bolt_graph_store import NeptuneDatabaseBoltClient
+        result = NeptuneDatabaseGraphStoreFactory().try_create(f'neptune-db+bolt://cluster.abc.{NEPTUNE_DB_DNS}')
+        assert isinstance(result, NeptuneDatabaseBoltClient)
+        assert result.endpoint_url == f'https://cluster.abc.{NEPTUNE_DB_DNS}:8182'
+        assert result.bolt_url == f'bolt://cluster.abc.{NEPTUNE_DB_DNS}:8182'
+
+    def test_bolt_scheme_keeps_explicit_port(self):
+        pytest.importorskip('neo4j')
+        result = NeptuneDatabaseGraphStoreFactory().try_create(f'neptune-db+bolt://cluster.abc.{NEPTUNE_DB_DNS}:8183')
+        assert result.endpoint_url == f'https://cluster.abc.{NEPTUNE_DB_DNS}:8183'
+        assert result.bolt_url == f'bolt://cluster.abc.{NEPTUNE_DB_DNS}:8183'
+
+    def test_bolt_scheme_follows_endpoint_url(self):
+        pytest.importorskip('neo4j')
+        result = NeptuneDatabaseGraphStoreFactory().try_create(
+            f'neptune-db+bolt://cluster.abc.{NEPTUNE_DB_DNS}',
+            endpoint_url='https://override.example.com',
+        )
+        assert result.bolt_url == 'bolt://override.example.com:443'
+
+    @pytest.mark.parametrize('endpoint_url, bolt_url', [
+        ('https://host.example.com:8182', 'bolt://host.example.com:8182'),
+        ('https://host.example.com', 'bolt://host.example.com:443'),
+        ('https://user:secret@Host.Example.com:8182', 'bolt://host.example.com:8182'),
+        ('https://[::1]:8182', 'bolt://[::1]:8182'),
+    ])
+    def test_bolt_url_for(self, endpoint_url, bolt_url):
+        assert bolt_url_for(endpoint_url) == bolt_url
 
 
 class TestInterceptBeforeParse:

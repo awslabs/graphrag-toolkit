@@ -4,6 +4,8 @@
 """Tests for the opt-in Bolt read transport for Neptune Database (neptune-db+bolt://)."""
 
 import datetime
+import functools
+import gc
 import json
 import pickle
 import sys
@@ -19,6 +21,7 @@ neo4j = pytest.importorskip('neo4j')
 from neo4j import graph as neo4j_graph
 from neo4j import time as neo4j_time
 from neo4j.exceptions import (
+    BrokenRecordError,
     ClientError,
     DatabaseError,
     ResultConsumedError,
@@ -27,19 +30,18 @@ from neo4j.exceptions import (
 
 from graphrag_toolkit.lexical_graph.errors import GraphQueryError
 from graphrag_toolkit.lexical_graph.storage.graph.neptune_bolt_graph_store import (
-    NEPTUNE_DATABASE_BOLT,
-    NeptuneDatabaseBoltClient,
     UnsupportedBoltValue,
     is_write_query,
     neptune_bolt_auth,
+    new_bolt_auth,
     to_https_value,
 )
 from graphrag_toolkit.lexical_graph.storage.graph.neptune_graph_stores import (
+    NEPTUNE_DATABASE_BOLT,
     NEPTUNE_DB_DNS,
     NeptuneDatabaseClient,
     NeptuneDatabaseGraphStoreFactory,
 )
-from graphrag_toolkit.lexical_graph.storage.graph_store_factory import GraphStoreFactory
 
 HOST = f'cluster.abc.us-west-2.{NEPTUNE_DB_DNS}'
 BOLT_MODULE = 'graphrag_toolkit.lexical_graph.storage.graph.neptune_bolt_graph_store'
@@ -82,40 +84,6 @@ def _with_driver(store, records=()):
     driver.session.return_value.__exit__.side_effect = lambda *args: setattr(session, 'closed', True)
     store._driver = driver
     return driver, session
-
-
-class TestFactory:
-
-    def test_bolt_scheme_creates_bolt_client(self):
-        """neptune-db+bolt:// must create a NeptuneDatabaseBoltClient."""
-        store = _bolt_store()
-        assert isinstance(store, NeptuneDatabaseBoltClient)
-
-    def test_bolt_scheme_keeps_https_endpoint_for_writes(self):
-        """The Bolt client must keep the HTTPS endpoint so writes can use it."""
-        store = _bolt_store()
-        assert store.endpoint_url == f'https://{HOST}:8182'
-
-    def test_bolt_scheme_sets_bolt_url_with_default_port(self):
-        """The Bolt URL must use port 8182 when the connection string has none."""
-        store = _bolt_store()
-        assert store.bolt_url == f'bolt://{HOST}:8182'
-
-    def test_bolt_scheme_keeps_explicit_port(self):
-        """The Bolt and HTTPS URLs must use the port given in the connection string."""
-        store = NeptuneDatabaseGraphStoreFactory().try_create(f'{NEPTUNE_DATABASE_BOLT}{HOST}:8183')
-        assert store.bolt_url == f'bolt://{HOST}:8183'
-        assert store.endpoint_url == f'https://{HOST}:8183'
-
-    def test_plain_neptune_db_scheme_is_unchanged(self):
-        """neptune-db:// must still create the HTTPS-only client."""
-        store = NeptuneDatabaseGraphStoreFactory().try_create(f'neptune-db://{HOST}')
-        assert type(store) is NeptuneDatabaseClient
-
-    def test_graph_store_factory_resolves_bolt_scheme(self):
-        """GraphStoreFactory must resolve neptune-db+bolt:// to the Bolt client, not Neo4j."""
-        store = GraphStoreFactory.for_graph_store(f'{NEPTUNE_DATABASE_BOLT}{HOST}')
-        assert isinstance(store, NeptuneDatabaseBoltClient)
 
 
 class TestIsWriteQuery:
@@ -193,6 +161,19 @@ class TestRouting:
         assert query.endswith('MATCH (n) RETURN n.v')
         assert parameters == {'k': 'x'}
 
+    @patch(f'{HTTPS_MODULE}.GraphRAGConfig')
+    def test_write_in_correlation_id_goes_over_https(self, mock_config):
+        """Routing must check the text sent, including the query_ref prefix that carries the correlation id."""
+        https = mock_config.session.client.return_value
+        https.execute_open_cypher_query.return_value = {'results': []}
+        store = _bolt_store()
+        driver, _ = _with_driver(store)
+
+        store.execute_query('MATCH (n) RETURN n.v AS v', {}, correlation_id='x\nCREATE (:Injected) WITH 1 AS _ //')
+
+        https.execute_open_cypher_query.assert_called_once()
+        driver.session.assert_not_called()
+
     def test_read_results_use_https_date_format(self, https_client):
         """Bolt read results must render dates the way the HTTPS endpoint does."""
         store = _bolt_store()
@@ -251,13 +232,17 @@ class TestGraphObjects:
         https.execute_open_cypher_query.assert_called_once()
 
     @patch(f'{HTTPS_MODULE}.GraphRAGConfig')
-    def test_read_without_graph_objects_does_not_call_https(self, mock_config):
-        """A Bolt read of plain values must not call HTTPS."""
+    def test_undecodable_record_is_rerun_over_https(self, mock_config):
+        """A Bolt record the driver can't decode must return the HTTPS result instead of failing."""
+        https = mock_config.session.client.return_value
+        https.execute_open_cypher_query.return_value = {'results': [{'d': 'x'}]}
         store = _bolt_store()
-        _with_driver(store, records=[{'ids': ['a', 'b']}])
+        _, session = _with_driver(store)
+        broken = Mock(items=Mock(side_effect=BrokenRecordError('broken data')))
+        session.run.side_effect = lambda *args: iter([broken])
 
-        assert store.execute_query('MATCH (n) RETURN collect(id(n)) AS ids') == [{'ids': ['a', 'b']}]
-        mock_config.session.client.return_value.execute_open_cypher_query.assert_not_called()
+        assert store.execute_query('MATCH (n) RETURN n.d AS d') == [{'d': 'x'}]
+        https.execute_open_cypher_query.assert_called_once()
 
 
 class TestToHttpsValue:
@@ -276,6 +261,15 @@ class TestToHttpsValue:
         """A DateTime without a time zone must render as UTC."""
         dt = neo4j_time.DateTime(2026, 11, 27, 9, 0, 0)
         assert to_https_value(dt) == '2026-11-27T09:00:00.000Z'
+
+    @pytest.mark.parametrize('dt', [
+        neo4j_time.DateTime(9999, 12, 31, 23, 59, 59, tzinfo=datetime.timezone(datetime.timedelta(hours=-5))),
+        neo4j_time.DateTime(1, 1, 1, 0, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=1))),
+    ])
+    def test_datetime_out_of_range_in_utc_is_unsupported(self, dt):
+        """A DateTime that can't be expressed in UTC must be rejected so the read reruns over HTTPS."""
+        with pytest.raises(UnsupportedBoltValue):
+            to_https_value(dt)
 
     def test_nested_values_are_converted(self):
         """DateTimes nested in lists and maps must be converted."""
@@ -318,9 +312,8 @@ class TestAuth:
         """A session without credentials must raise NoCredentialsError."""
         from botocore.exceptions import NoCredentialsError
         mock_config.session.get_credentials.return_value = None
-        store = _bolt_store()
         with pytest.raises(NoCredentialsError):
-            store._new_auth()
+            new_bolt_auth(f'bolt://{HOST}:8182')
 
     @patch(f'{BOLT_MODULE}.GraphRAGConfig')
     def test_auth_refreshes_before_expiry(self, mock_config):
@@ -328,10 +321,8 @@ class TestAuth:
         from botocore.credentials import Credentials
         mock_config.session.get_credentials.return_value = Credentials('AKID', 'SECRET')
         mock_config.session.region_name = 'us-west-2'
-        store = _bolt_store()
-
         before = time.time()
-        expiring = store._new_auth()
+        expiring = new_bolt_auth(f'bolt://{HOST}:8182')
 
         assert before < expiring.expires_at <= before + 300
 
@@ -341,10 +332,8 @@ class TestAuth:
         from botocore.credentials import Credentials
         mock_config.session.get_credentials.side_effect = [Credentials('FIRST', 'S'), Credentials('SECOND', 'S')]
         mock_config.session.region_name = 'us-west-2'
-        store = _bolt_store()
-
-        first = json.loads(store._new_auth().auth.credentials)['Authorization']
-        second = json.loads(store._new_auth().auth.credentials)['Authorization']
+        first = json.loads(new_bolt_auth(f'bolt://{HOST}:8182').auth.credentials)['Authorization']
+        second = json.loads(new_bolt_auth(f'bolt://{HOST}:8182').auth.credentials)['Authorization']
 
         assert 'FIRST/' in first and 'SECOND/' in second
 
@@ -378,14 +367,29 @@ class TestDriver:
         assert make_driver.call_args.kwargs['max_connection_pool_size'] == 50
 
     @patch(f'{BOLT_MODULE}.GraphRAGConfig')
-    def test_driver_renews_auth_through_store(self, mock_config):
-        """The driver must get a bearer auth manager that calls the store for each new token."""
+    def test_driver_renews_auth_for_bolt_url(self, mock_config):
+        """The driver must get a bearer auth manager that signs a new token for the Bolt URL."""
         store = _bolt_store()
         with patch('neo4j.GraphDatabase.driver') as make_driver, \
                 patch('neo4j.auth_management.AuthManagers.bearer') as bearer:
             _ = store.driver
-        bearer.assert_called_once_with(store._new_auth)
+        provider = bearer.call_args.args[0]
+        assert isinstance(provider, functools.partial)
+        assert provider.func is new_bolt_auth and provider.args == (store.bolt_url,)
         assert make_driver.call_args.kwargs['auth'] is bearer.return_value
+
+    @patch(f'{BOLT_MODULE}.GraphRAGConfig')
+    def test_dropped_store_closes_driver(self, mock_config):
+        """A store that is dropped without __exit__ must close its driver without waiting for the cyclic collector."""
+        store = _bolt_store()
+        with patch('neo4j.GraphDatabase.driver') as make_driver:
+            _ = store.driver
+        gc.disable()
+        try:
+            del store
+            make_driver.return_value.close.assert_called_once()
+        finally:
+            gc.enable()
 
     @patch(f'{BOLT_MODULE}.GraphRAGConfig')
     def test_driver_follows_client_settings(self, mock_config):
@@ -416,13 +420,6 @@ class TestDriver:
                 t.start()
             for t in threads:
                 t.join()
-        make_driver.assert_called_once()
-
-    @patch(f'{BOLT_MODULE}.GraphRAGConfig')
-    def test_driver_is_cached(self, mock_config):
-        """The driver must be created once and reused."""
-        store = _bolt_store()
-        with patch('neo4j.GraphDatabase.driver') as make_driver:
             assert store.driver is store.driver
         make_driver.assert_called_once()
 
@@ -430,7 +427,7 @@ class TestDriver:
         """A missing neo4j package must raise ImportError with the install hint when the store is created."""
         with patch.dict(sys.modules, {'neo4j': None}), pytest.raises(ImportError) as err:
             _bolt_store()
-        assert str(err.value) == "neo4j package not found, install with 'pip install \"neo4j>=6.4,<7\"'"
+        assert str(err.value) == "neo4j package not found, install with 'pip install \"neo4j>=6.4.1,<7\"'"
 
     def test_pickling_leaves_live_driver_open(self):
         """Pickling must not close or drop the driver other threads may be using."""
@@ -471,6 +468,7 @@ class TestRetries:
 
         assert isinstance(err.value.__cause__, ClientError)
         assert session.run.call_count == 1
+        assert set(NeptuneDatabaseClient.unretriable_exception_types(store)) < set(store.unretriable_exception_types())
 
     def test_service_unavailable_is_retried(self, https_client):
         """A transient Bolt connection failure must be retried like an HTTPS failure."""
@@ -495,10 +493,3 @@ class TestRetries:
 
         assert isinstance(err.value.__cause__, DatabaseError)
         assert session.run.call_count == 3
-
-    def test_https_unretriable_types_are_kept(self, https_client):
-        """The HTTPS unretriable exceptions must still apply to writes."""
-        store = _bolt_store()
-        types = store.unretriable_exception_types()
-        assert ClientError in types
-        assert set(NeptuneDatabaseClient.unretriable_exception_types(store)) < set(types)

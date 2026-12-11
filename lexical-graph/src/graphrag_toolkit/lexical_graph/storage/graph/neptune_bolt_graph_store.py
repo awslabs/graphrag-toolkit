@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import datetime
+import functools
 import json
 import logging
 import re
 import threading
 import time
+import weakref
 from typing import Any, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -17,16 +19,13 @@ from llama_index.core.bridge.pydantic import PrivateAttr
 
 from graphrag_toolkit.lexical_graph import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.storage.graph.neptune_graph_stores import (
-    NEPTUNE_DATABASE_BOLT,
     NeptuneDatabaseClient,
     create_config,
 )
 
-__all__ = ['NEPTUNE_DATABASE_BOLT', 'NeptuneDatabaseBoltClient', 'UnsupportedBoltValue', 'is_write_query', 'neptune_bolt_auth', 'to_https_value']
-
 logger = logging.getLogger(__name__)
 
-NEO4J_INSTALL_HINT = "neo4j package not found, install with 'pip install \"neo4j>=6.4,<7\"'"
+NEO4J_INSTALL_HINT = "neo4j package not found, install with 'pip install \"neo4j>=6.4.1,<7\"'"
 
 # SigV4 signatures are valid for 5 minutes. Neptune's Bolt endpoint does not support
 # re-authentication and the driver reopens its connections with a new token at expiry.
@@ -77,10 +76,13 @@ def to_https_value(value: Any) -> Any:
     if isinstance(value, list):
         return [to_https_value(v) for v in value]
     if isinstance(value, _import_neo4j().time.DateTime):
-        native = value.to_native()
-        if native.tzinfo is None:
-            native = native.replace(tzinfo=datetime.timezone.utc)
-        native = native.astimezone(datetime.timezone.utc)
+        try:
+            native = value.to_native()
+            if native.tzinfo is None:
+                native = native.replace(tzinfo=datetime.timezone.utc)
+            native = native.astimezone(datetime.timezone.utc)
+        except (OverflowError, ValueError) as e:
+            raise UnsupportedBoltValue(f'DateTime out of range: {e}') from e
         return native.strftime('%Y-%m-%dT%H:%M:%S.') + f'{native.microsecond // 1000:03d}Z'
     raise UnsupportedBoltValue(type(value).__name__)
 
@@ -94,6 +96,17 @@ def neptune_bolt_auth(credentials, region: str, url: str):
     auth_obj = {hdr: request.headers[hdr] for hdr in ['Authorization', 'X-Amz-Date', 'X-Amz-Security-Token', 'Host']}
     auth_obj['HttpMethod'] = request.method
     return neo4j.Auth('basic', 'username', json.dumps(auth_obj), 'realm')
+
+
+def new_bolt_auth(bolt_url: str):
+    """Signs a new Bolt auth token with the current session credentials, expiring before the signature does."""
+    neo4j = _import_neo4j()
+    session = GraphRAGConfig.session
+    credentials = session.get_credentials()
+    if credentials is None:
+        raise NoCredentialsError()
+    auth = neptune_bolt_auth(credentials.get_frozen_credentials(), session.region_name, bolt_url)
+    return neo4j.auth_management.ExpiringAuth(auth, expires_at=time.time() + AUTH_LIFETIME_SECONDS)
 
 
 class NeptuneDatabaseBoltClient(NeptuneDatabaseClient):
@@ -128,38 +141,30 @@ class NeptuneDatabaseBoltClient(NeptuneDatabaseClient):
                 if self._driver is None:
                     neo4j = _import_neo4j()
                     config = create_config(self.config)
-                    self._driver = neo4j.GraphDatabase.driver(
+                    driver = neo4j.GraphDatabase.driver(
                         self.bolt_url,
-                        auth=neo4j.auth_management.AuthManagers.bearer(self._new_auth),
+                        auth=neo4j.auth_management.AuthManagers.bearer(functools.partial(new_bolt_auth, self.bolt_url)),
                         encrypted=True,
                         max_connection_pool_size=config.max_pool_connections,
                         connection_timeout=config.connect_timeout,
                         user_agent=config.user_agent_appid,
                     )
+                    weakref.finalize(self, driver.close)
+                    self._driver = driver
         return self._driver
-
-    def _new_auth(self):
-        neo4j = _import_neo4j()
-        session = GraphRAGConfig.session
-        credentials = session.get_credentials()
-        if credentials is None:
-            raise NoCredentialsError()
-        auth = neptune_bolt_auth(credentials.get_frozen_credentials(), session.region_name, self.bolt_url)
-        return neo4j.auth_management.ExpiringAuth(auth, expires_at=time.time() + AUTH_LIFETIME_SECONDS)
 
     def unretriable_exception_types(self) -> Tuple:
         neo4j = _import_neo4j()
         return super().unretriable_exception_types() + (neo4j.exceptions.ClientError,)
 
-    def _run_query(self, cypher, query, parameters):
-        if is_write_query(cypher):
-            return super()._run_query(cypher, query, parameters)
+    def _run_query(self, query, parameters):
+        if is_write_query(query):
+            return super()._run_query(query, parameters)
 
-        with self.driver.session() as session:
-            rows = [dict(record.items()) for record in session.run(query, parameters)]
-
+        neo4j = _import_neo4j()
         try:
-            return [to_https_value(row) for row in rows]
-        except UnsupportedBoltValue as e:
-            logger.debug(f'Bolt result holds a {e}, rerunning over HTTPS')
-            return super()._run_query(cypher, query, parameters)
+            with self.driver.session() as session:
+                return [to_https_value(dict(record.items())) for record in session.run(query, parameters)]
+        except (UnsupportedBoltValue, neo4j.exceptions.BrokenRecordError) as e:
+            logger.debug(f'Bolt result holds a value with no HTTPS equivalent ({e}), rerunning over HTTPS')
+            return super()._run_query(query, parameters)

@@ -57,7 +57,7 @@ To run read queries over Neptune's [Bolt endpoint](https://docs.aws.amazon.com/n
 This option needs the neo4j Python driver, which the lexical-graph does not install:
 
 ```bash
-pip install "neo4j>=6.4,<7"
+pip install "neo4j>=6.4.1,<7"
 ```
 
 ```python
@@ -69,10 +69,9 @@ with GraphStoreFactory.for_graph_store(neptune_connection_info) as graph_store:
     ...
 ```
 
-Support for this option is limited:
+Limitations:
 
-  - It is tested with neo4j driver 6.4.1 against Neptune engine 1.4.7.0 with IAM authentication enabled. The `<7` bound is a recommendation; the lexical-graph does not enforce it.
-  - A query is sent over HTTPS if its text contains `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` or `CALL` in any case, unless a letter or underscore comes directly before the word. This includes property names such as `n.set`, map keys, comments and string literals. Every other query is sent over Bolt.
-  - A read whose result contains a whole node, relationship or path is run again over HTTPS. Over Bolt, Neptune returns different ids for these objects than over HTTPS. Return properties and `id(n)` to keep such reads on Bolt.
-  - Neptune reports query errors over Bolt, such as syntax errors, as a general database error. These are retried, whereas the same error over HTTPS fails on the first attempt.
-  - The Bolt connection uses the `max_pool_connections` (default 32) and `connect_timeout` settings. The `proxies`, `read_timeout` and `retries` settings apply to HTTPS only. An `endpoint_url` argument also sets the Bolt host and port.
+  - Writes run over HTTPS. A query counts as a write if its text contains `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` or `CALL` anywhere, including in names, comments and strings.
+  - A read that returns a whole node, relationship or path runs again over HTTPS, because Neptune returns different ids for them over Bolt. Return properties and `id(n)` to keep such reads on Bolt.
+  - Query errors such as syntax errors are retried over Bolt, where Neptune reports them as a general database error. Over HTTPS the same error fails on the first attempt.
+  - Bolt reads ignore the `proxies` and `read_timeout` settings. The connection pool size follows `max_pool_connections`.

@@ -134,6 +134,13 @@ class TestGraphStoreFactoryForGraphStore:
         # Should create a graph store (not raise an error)
         assert isinstance(result, GraphStore)
 
+    def test_factory_resolves_neptune_bolt_scheme_to_neptune(self):
+        """neptune-db+bolt:// must resolve to the Neptune Bolt client, not the Neo4j store."""
+        pytest.importorskip('neo4j')
+        from graphrag_toolkit.lexical_graph.storage.graph.neptune_bolt_graph_store import NeptuneDatabaseBoltClient
+        result = GraphStoreFactory.for_graph_store('neptune-db+bolt://cluster.abc.us-west-2.neptune.amazonaws.com')
+        assert isinstance(result, NeptuneDatabaseBoltClient)
+
 
 class TestGraphStoreFactoryCustomFactory:
     """Tests for custom factory registration and usage."""
