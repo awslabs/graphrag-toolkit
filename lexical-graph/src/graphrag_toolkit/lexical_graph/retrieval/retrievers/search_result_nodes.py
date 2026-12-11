@@ -17,6 +17,11 @@ _EXPECTED = (
     '{"source": {"sourceId": "...", "metadata": {}, "versioning": {}}, '
     '"topics": [{"topic": "...", "topicId": "...", "statements": [{"statement": "..."}]}]}.'
 )
+_SOURCE_HINT = (
+    "A node's source must be an object ({\"sourceId\": ..., \"metadata\": {}, \"versioning\": {}}), not a string: "
+    'a string source is rejected in every composite. '
+    'Change the retriever to return a source object.'
+)
 _FIX_HINT = 'A retriever that returns plain text must be wrapped: use ExternalRetrieverAdapter(your_retriever) from graphrag_toolkit.lexical_graph.retrieval.retrievers.'
 
 
@@ -49,7 +54,7 @@ def _error_lines(e: ValidationError):
 
 
 def _raise(retriever_name: str, index: int, lines: List[str], total: int,
-           snippet: Optional[str], truncated: bool, hint: bool = False):
+           snippet: Optional[str], truncated: bool, hint: bool = False, source_hint: bool = False):
     # Never chained (from None): the pydantic error text holds node values, with no size limit
     shown = '; '.join(lines[:MAX_ERRORS_SHOWN])
     more = f' (+{total - MAX_ERRORS_SHOWN} more)' if total > MAX_ERRORS_SHOWN else ''
@@ -62,6 +67,8 @@ def _raise(retriever_name: str, index: int, lines: List[str], total: int,
     ]
     if hint:
         message.append(_FIX_HINT)
+    if source_hint:
+        message.append(_SOURCE_HINT)
     if snippet:
         cut = '...' if truncated else ''
         message.append(f'node.text starts with: {snippet!r}{cut}')
@@ -93,5 +100,5 @@ def validate_search_result_node(node, retriever_name: str, index: int,
     if require_source_object and isinstance(result.source, str):
         _raise(retriever_name, index,
                ['source: expected an object with sourceId, metadata and versioning, got a string'], 1,
-               snippet, truncated)
+               snippet, truncated, source_hint=True)
     return result
