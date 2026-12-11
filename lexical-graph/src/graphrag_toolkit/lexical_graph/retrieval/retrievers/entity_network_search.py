@@ -70,7 +70,7 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
             return self._statement_ids_by_node(
                 node_ids,
                 '// topic-based entity network search',
-                'MATCH (l)-[:`__BELONGS_TO__`]->(t:`__Topic__`)',
+                'MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)',
                 't.topicId',
                 GraphQueryOperation.SEARCH_BY_TOPICS,
                 GraphQueryOperation.SEARCH_BY_TOPIC
@@ -78,7 +78,7 @@ class EntityNetworkSearch(TraversalBasedBaseRetriever):
         return self._statement_ids_by_node(
             node_ids,
             '// chunk-based entity network search',
-            'MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)',
+            'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)',
             'c.chunkId',
             GraphQueryOperation.SEARCH_BY_CHUNKS,
             GraphQueryOperation.SEARCH_BY_CHUNK
