@@ -417,6 +417,17 @@ def test_composite_string_source_raises_new_error_not_attribute_error():
     assert 'got a string' in str(exc.value)
 
 
+def test_composite_string_source_is_rejected_even_with_no_processors():
+    comp = _composite([_sub(BadRetriever, ['{"source": "doc1", "topics": []}'])], processors=[])
+    with pytest.raises(MalformedSearchResultNodeError) as exc:
+        _run(comp)
+    msg = str(exc.value)
+    assert "Retriever 'BadRetriever'" in msg
+    assert 'must be an object' in msg and 'not a string' in msg
+    assert 'rejected in every composite' in msg
+    assert 'Change the retriever to return a source object' in msg
+
+
 # ---- real built-in output (retrieve() of each built-in retriever) ----
 
 BUILT_INS = [ChunkBasedSearch, ChunkBasedSemanticSearch, EntityBasedSearch, EntityContextSearch,

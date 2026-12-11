@@ -45,14 +45,17 @@ class WeightedTraversalBasedRetriever:
         retriever_kwargs (Dict[str, Any]): Extra constructor keyword arguments, used only when
             `retriever` is a class (ignored for an instance). They override the composite's
             defaults (e.g. `reranker`), but may not set `graph_store`, `vector_store`,
-            `filter_config`, `entity_contexts`, `processor_args` or `formatting_processors`, which
-            the composite always supplies (`processor_args` would replace the weight, reranker and
-            enrich_query settings; `formatting_processors` is emptied on purpose so the composite
+            `filter_config`, `entity_contexts`, `processor_args`, `formatting_processors` or
+            `max_search_results`, which the composite always supplies (`processor_args` would replace
+            the weight, reranker and enrich_query settings; `max_search_results` is the weighted limit; `formatting_processors` is emptied on purpose so the composite
             formats the merged results once). Keys given with an instance are ignored and logged.
 
     Raises:
         TypeError: If `retriever_kwargs` is not a dict.
-        ValueError: If `weight` is not a finite number of 0 or more (0 returns no results).
+        ValueError: If `weight` is not a finite number of 0 or more (0 returns no results when
+            `max_search_results` is set; with `max_search_results=None` there is no cap, so a weight of 0
+            does not cap that retriever).
+        TypeError: If `retriever` is neither a class nor a `BaseRetriever` instance (for example a string).
         TypeError: If `retriever` is a class that is not a `TraversalBasedBaseRetriever` subclass
             (pass an instance wrapped in `ExternalRetrieverAdapter` instead).
         ValueError: If `retriever` is a class and `retriever_kwargs` sets a reserved key.
@@ -84,6 +87,12 @@ class WeightedTraversalBasedRetriever:
                 )
             return
 
+        if not callable(self.retriever):
+            raise TypeError(
+                f"retriever must be a retriever class or a BaseRetriever instance (optionally wrapped in "
+                f"ExternalRetrieverAdapter), got {type(self.retriever).__name__} {self.retriever!r}"
+            )
+
         if isinstance(self.retriever, type) and not issubclass(self.retriever, TraversalBasedBaseRetriever):
             name = _retriever_name(self.retriever)
             raise TypeError(
@@ -96,7 +105,7 @@ class WeightedTraversalBasedRetriever:
             raise ValueError(
                 f"retriever_kwargs for {_retriever_name(self.retriever)} must not set {sorted(clash)}: "
                 'the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, '
-                'entity_contexts, processor_args, formatting_processors)'
+                'entity_contexts, processor_args, formatting_processors, max_search_results)'
             )
 
 def _retriever_name(retriever) -> str:
@@ -104,9 +113,11 @@ def _retriever_name(retriever) -> str:
 
 # Always supplied by the composite (tenant-wrapped stores, filter_config with versioning, entity_contexts,
 # processor_args: it would replace the composite's weight, reranker and enrich_query settings;
-# formatting_processors: emptied on purpose, the composite formats the merged results once)
+# formatting_processors: emptied on purpose, the composite formats the merged results once;
+# max_search_results: the weighted limit, so the weight always scales it)
 RESERVED_RETRIEVER_KWARGS = frozenset({
-    'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args', 'formatting_processors'
+    'graph_store', 'vector_store', 'filter_config', 'entity_contexts', 'processor_args', 'formatting_processors',
+    'max_search_results'
 })
 
 DEFAULT_TRAVERSAL_BASED_RETRIEVERS = [
@@ -131,7 +142,9 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
         query_decomposition (QueryDecomposition): Mechanism for decomposing queries into subqueries.
         weighted_retrievers (List[WeightedTraversalBasedRetrieverType]): A list of retrievers with
             associated weights for weighted retrievals. An entry may be a traversal-based class or an
-            instance of any `BaseRetriever` (used as is; its nodes must hold SearchResult JSON).
+            instance of any `BaseRetriever` (used as is; its nodes must hold SearchResult JSON). The
+            toolkit does not tenant-scope or version an instance: wrap stores for the tenant before
+            passing a traversal instance, and an `ExternalRetrieverAdapter` must scope itself.
     """
     def __init__(self, 
                  graph_store:GraphStore, 
@@ -230,13 +243,11 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
 
         retrievers = []
 
-        weighted_retrievers = [
-            wr if isinstance(wr, WeightedTraversalBasedRetriever) else WeightedTraversalBasedRetriever(retriever=wr, weight=1.0)
-            for wr in self.weighted_retrievers
-        ]
-
-        for wr in weighted_retrievers:
-
+        for wr in self.weighted_retrievers:
+            
+            if not isinstance(wr, WeightedTraversalBasedRetriever):
+                wr = WeightedTraversalBasedRetriever(retriever=wr, weight=1.0)
+            
             sub_args = self.args.to_dict()
 
             #sub_args['intermediate_limit'] = weighted_arg(self.args.intermediate_limit, wr.weight, 2)

@@ -144,6 +144,32 @@ class TestHandWrapped:
         assert len(_warned([_instance(graph_tenant=_T1)], tenant_id='t1')) == 1
 
 
+_T2 = TenantId('t2')
+
+
+@pytest.mark.parametrize('engine_tenant, instance_tenant, warns', [
+    (None, None, False),
+    (None, _T2, True),
+    ('t1', None, True),
+    ('t1', _T1, False),
+    ('t1', _T2, True),
+])
+def test_wrapper_tenant_is_compared_with_the_engine_tenant(engine_tenant, instance_tenant, warns):
+    instance = _instance(graph_tenant=instance_tenant, vector_tenant=instance_tenant)
+    messages = _warned([instance], tenant_id=engine_tenant)
+    assert len(messages) == (1 if warns else 0)
+
+
+def test_default_engine_with_an_instance_for_another_tenant_says_so():
+    messages = _warned([_instance(graph_tenant=_T2, vector_tenant=_T2)])
+    assert 'scoped to another tenant, not the default tenant' in messages[0]
+
+
+def test_default_tenant_wrapped_instance_in_a_default_engine_does_not_warn():
+    default = TenantId()
+    assert _warned([_instance(graph_tenant=default, vector_tenant=default)]) == []
+
+
 def test_versioning_on_warns_about_the_filter_even_for_the_default_tenant():
     messages = _warned([_instance()], versioning=True)
     assert len(messages) == 1

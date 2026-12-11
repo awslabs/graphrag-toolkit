@@ -10,7 +10,7 @@ from typing import List
 from unittest.mock import MagicMock, patch
 
 import pytest
-from llama_index.core.bridge.pydantic import Field
+from llama_index.core.bridge.pydantic import Field, PrivateAttr
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
 
@@ -28,6 +28,7 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_re
 )
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
+from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import DummyVectorIndex
 from graphrag_toolkit.lexical_graph.storage.vector.multi_tenant_vector_store import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.storage.vector.read_only_vector_store import ReadOnlyVectorStore
 from graphrag_toolkit.lexical_graph.storage.vector.vector_store import VectorStore
@@ -156,6 +157,22 @@ def _leaves(filters):
     return out
 
 
+class _CountingIndex(DummyVectorIndex):
+    """Index that counts how many clients and create calls it makes."""
+    _client: object = PrivateAttr(default=None)
+    initialized: bool = False
+    created: list = []
+
+    @property
+    def client(self):
+        if self._client is None:
+            self._client = object()
+            if not self.initialized:
+                self.created.append(self.underlying_index_name())
+                self.initialized = True
+        return self._client
+
+
 class TestTenantStores:
     def test_tenant_stores_are_wrapped_around_factory_stores(self):
         graph_store, vector_store = DummyGraphStore(), VectorStore()
@@ -196,6 +213,41 @@ class TestTenantStores:
         assert second.vector_store.inner.tenant_id.value == 't2'
         assert first.graph_store is not second.graph_store
         assert first.vector_store is not second.vector_store
+
+    def test_two_tenants_over_one_vector_store_each_see_their_own_tenant(self):
+        shared = VectorStore(indexes={'chunk': DummyVectorIndex(index_name='chunk')})
+        _run(_engine(tenant_id='t1', vector_store=shared))
+        _run(_engine(tenant_id='t2', vector_store=shared))
+
+        first, second = _Custom.instances
+        index_1 = first.vector_store.get_index('chunk')
+        index_2 = second.vector_store.get_index('chunk')
+        assert index_1.tenant_id.value == 't1'
+        assert index_2.tenant_id.value == 't2'
+        assert index_1.writeable is False and index_2.writeable is False
+        assert shared.get_index('chunk').tenant_id.is_default_tenant()
+        assert shared.get_index('chunk').writeable is True
+
+    @pytest.mark.parametrize('tenant', [None, 't1'])
+    def test_engines_over_one_store_share_one_client_and_one_create(self, tenant):
+        index = _CountingIndex(index_name='chunk', created=[])
+        shared = VectorStore(indexes={'chunk': index})
+        for _ in range(5):
+            _run(_engine(tenant_id=tenant, vector_store=shared))
+        clients = [b.vector_store.get_index('chunk').client for b in _Custom.instances]
+        assert len(clients) == 5
+        assert all(c is clients[0] for c in clients)
+        assert len(index.created) == 1
+
+    def test_engines_of_two_tenants_over_one_store_do_not_share_clients(self):
+        index = _CountingIndex(index_name='chunk', created=[])
+        shared = VectorStore(indexes={'chunk': index})
+        for tenant in ('t1', 't2', 't1', 't2'):
+            _run(_engine(tenant_id=tenant, vector_store=shared))
+        indexes = [b.vector_store.get_index('chunk') for b in _Custom.instances]
+        assert len({id(i.client) for i in indexes}) == 2
+        assert len(set(index.created)) == 2 and len(index.created) == 2
+        assert [i.tenant_id.value for i in indexes] == ['t1', 't2', 't1', 't2']
 
 
 class TestTenantIds:
@@ -407,8 +459,18 @@ class TestBuiltInBesideCustom:
         assert _ids(nodes) == ['builtin', 'builtin_current', 'custom_current', 'custom_old']
 
     def test_custom_kwargs_do_not_reach_the_built_in(self, built_in_seen):
-        _run(_engine(retrievers=self._both()))
-        assert not hasattr(built_in_seen[0], 'my_opt')
+        # The built-in drops unknown kwargs, so record what its constructor receives
+        built_with = []
+        original_init = ChunkBasedSearch.__init__
+
+        def spy_init(self, *args, **kwargs):
+            built_with.append(kwargs)
+            original_init(self, *args, **kwargs)
+
+        with patch.object(ChunkBasedSearch, '__init__', spy_init):
+            _run(_engine(retrievers=self._both()))
+        assert len(built_with) == 1
+        assert 'my_opt' not in built_with[0]
 
     def test_two_custom_classes_share_objects_but_not_kwargs(self):
         retrievers = [
