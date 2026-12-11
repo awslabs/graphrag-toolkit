@@ -279,3 +279,39 @@ class TestBatchConfigS3Settings:
         )
         
         assert config.s3_encryption_key_id == kms_key
+
+
+class TestBatchConfigQuotaWait:
+    """Tests for max_quota_wait_seconds."""
+
+    def test_default_max_quota_wait_seconds_is_an_hour(self):
+        """Verify a create refused for the job quota is retried for up to 60 minutes by default."""
+        config = BatchConfig(
+            role_arn="arn:aws:iam::123456789012:role/test-role",
+            region="us-east-1",
+            bucket_name="test-bucket"
+        )
+
+        assert config.max_quota_wait_seconds == 3600
+
+    def test_max_quota_wait_seconds_can_be_set(self):
+        """Verify max_quota_wait_seconds accepts a custom value, including 0."""
+        for seconds in (0, 3600):
+            config = BatchConfig(
+                role_arn="arn:aws:iam::123456789012:role/test-role",
+                region="us-east-1",
+                bucket_name="test-bucket",
+                max_quota_wait_seconds=seconds
+            )
+
+            assert config.max_quota_wait_seconds == seconds
+
+    def test_negative_max_quota_wait_seconds_raises(self):
+        """Verify a negative max_quota_wait_seconds raises ValueError."""
+        with pytest.raises(ValueError, match="max_quota_wait_seconds"):
+            BatchConfig(
+                role_arn="arn:aws:iam::123456789012:role/test-role",
+                region="us-east-1",
+                bucket_name="test-bucket",
+                max_quota_wait_seconds=-1
+            )
