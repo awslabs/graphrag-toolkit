@@ -460,6 +460,7 @@ You can use [Amazon Bedrock batch inference](https://docs.aws.amazon.com/bedrock
 | `security_group_ids` | VPC security group IDs | No |
 | `max_batch_size` | Maximum records per batch job (toolkit maximum: 50,000; jobs under 100 records are skipped and processed inline) | `3000` |
 | `max_num_concurrent_batches` | Maximum concurrent batch jobs per worker | `3` |
+| `max_quota_wait_seconds` | How long to keep retrying, about once a minute, a job that Bedrock refuses because the batch job quota is full (`0` fails on the first refusal) | `3600` |
 | `delete_on_success` | Whether to delete S3 job files after a successful run | `True` |
 
 #### Metadata filtering

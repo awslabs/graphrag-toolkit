@@ -5,6 +5,7 @@
 
 Covers:
   - create_and_run_batch_job (success, with VPC config, ClientError)
+  - create_and_run_batch_job waiting for a job slot when the batch job quota is full
   - wait_for_job_completion (Completed, Failed, Stopped, no message)
   - download_output_files (finds folder, no folder found)
 """
@@ -96,6 +97,250 @@ class TestCreateAndRunBatchJob:
                 "extract-topics", bedrock, "20240101", "abc12",
                 config, "inputs/file.jsonl", "outputs/", "anthropic.claude-v3"
             )
+
+
+# ---------------------------------------------------------------------------
+# create_and_run_batch_job: waiting for a job slot
+# ---------------------------------------------------------------------------
+
+QUOTA_MESSAGE = "The number of requests exceeds the service quota. Resubmit your request later."
+
+
+def _quota_exceeded():
+    return ClientError(
+        {"Error": {"Code": "ServiceQuotaExceededException", "Message": QUOTA_MESSAGE}},
+        "CreateModelInvocationJob"
+    )
+
+
+class _Clock:
+    """
+    Stands in for the time and random modules in batch_inference_utils, so a
+    wait takes no time and its jitter is whatever the test sets.
+    """
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def time(self):
+        return self.now
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    jitter = 0.0
+
+    def uniform(self, low, high):
+        assert low <= self.jitter <= high
+        return self.jitter
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from graphrag_toolkit.lexical_graph.indexing.utils import batch_inference_utils
+
+    clock = _Clock()
+    monkeypatch.setattr(batch_inference_utils, "time", clock)
+    monkeypatch.setattr(batch_inference_utils, "random", clock)
+    monkeypatch.setattr(batch_inference_utils, "wait_for_job_completion", MagicMock())
+    return clock
+
+
+def _run(bedrock, config, on_submitted=None):
+    from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import create_and_run_batch_job
+
+    return create_and_run_batch_job(
+        "extract-topics", bedrock, "20240101", "abc12",
+        config, "inputs/file.jsonl", "outputs/", "anthropic.claude-v3",
+        on_submitted=on_submitted,
+    )
+
+
+class TestWaitingForABatchJobSlot:
+
+    JOB_ARN = "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/abc"
+
+    def test_a_create_refused_for_quota_is_tried_again_once_a_minute_until_a_slot_frees(self, clock):
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = [
+            _quota_exceeded(), _quota_exceeded(), {"jobArn": self.JOB_ARN}
+        ]
+        on_submitted = MagicMock()
+
+        job_arn = _run(bedrock, _make_batch_config(), on_submitted)
+
+        assert job_arn == self.JOB_ARN
+        assert bedrock.create_model_invocation_job.call_count == 3
+        assert clock.sleeps == [60, 60]
+        on_submitted.assert_called_once_with(self.JOB_ARN, "extract-topics-20240101-abc12")
+
+    def test_every_try_sends_the_same_job(self, clock):
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = [
+            _quota_exceeded(), {"jobArn": self.JOB_ARN}
+        ]
+        config = _make_batch_config(subnet_ids=["subnet-abc"], security_group_ids=["sg-xyz"])
+
+        _run(bedrock, config)
+
+        first, second = bedrock.create_model_invocation_job.call_args_list
+        assert first == second
+        assert first.kwargs["jobName"] == "extract-topics-20240101-abc12"
+        assert first.kwargs["vpcConfig"] == {"subnetIds": ["subnet-abc"], "securityGroupIds": ["sg-xyz"]}
+
+    def test_the_wait_ends_once_max_quota_wait_seconds_pass(self, clock):
+        from graphrag_toolkit.lexical_graph.indexing.utils import batch_inference_utils
+
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = _quota_exceeded()
+        on_submitted = MagicMock()
+
+        with pytest.raises(BatchJobError) as raised:
+            _run(bedrock, _make_batch_config(max_quota_wait_seconds=150), on_submitted)
+
+        # Tried at 0, 60, 120 and, last, at the 150-second limit.
+        assert bedrock.create_model_invocation_job.call_count == 4
+        assert clock.sleeps == [60, 60, 30]
+        assert isinstance(raised.value.__cause__, ClientError)
+        on_submitted.assert_not_called()
+        batch_inference_utils.wait_for_job_completion.assert_not_called()
+
+    def test_the_error_names_the_quota_the_model_and_the_job(self, clock):
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = _quota_exceeded()
+
+        with pytest.raises(BatchJobError) as raised:
+            _run(bedrock, _make_batch_config(max_quota_wait_seconds=90))
+
+        message = str(raised.value)
+        assert "Sum of in-progress and submitted batch inference jobs" in message
+        assert "anthropic.claude-v3" in message
+        assert "extract-topics-20240101-abc12" in message
+        assert "no job slot freed up in 90 seconds" in message
+        assert "max_quota_wait_seconds: 90" in message
+        assert "Lower GraphRAGConfig.extraction_num_workers or BatchConfig.max_num_concurrent_batches" in message
+        assert QUOTA_MESSAGE in message
+
+    def test_a_wait_of_zero_fails_on_the_first_refusal(self, clock):
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = _quota_exceeded()
+
+        with pytest.raises(BatchJobError, match="Sum of in-progress and submitted batch inference jobs"):
+            _run(bedrock, _make_batch_config(max_quota_wait_seconds=0))
+
+        assert bedrock.create_model_invocation_job.call_count == 1
+        assert clock.sleeps == []
+
+    @pytest.mark.parametrize("code", ["ValidationException", "AccessDeniedException", "ThrottlingException"])
+    def test_other_errors_are_not_waited_out(self, clock, code):
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = ClientError(
+            {"Error": {"Code": code, "Message": "no"}}, "CreateModelInvocationJob"
+        )
+
+        with pytest.raises(BatchJobError, match=code):
+            _run(bedrock, _make_batch_config())
+
+        assert bedrock.create_model_invocation_job.call_count == 1
+        assert clock.sleeps == []
+
+    def test_each_wait_is_logged_with_the_job_name_and_the_time_left(self, clock, caplog):
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = [
+            _quota_exceeded(), _quota_exceeded(), _quota_exceeded(), {"jobArn": self.JOB_ARN}
+        ]
+
+        with caplog.at_level("INFO", logger="graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils"):
+            _run(bedrock, _make_batch_config(max_quota_wait_seconds=600))
+
+        waits = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(waits) == 3
+        for wait, time_left in zip(waits, (600, 540, 480)):
+            assert "extract-topics-20240101-abc12" in wait
+            assert "waiting 60 seconds for a job slot" in wait
+            assert f"time left: {time_left} seconds of max_quota_wait_seconds: 600" in wait
+        assert any(
+            r.levelname == "INFO" and "after waiting 180 seconds for a job slot" in r.getMessage()
+            for r in caplog.records
+        )
+
+    @pytest.mark.parametrize("jitter", [-10.0, 10.0])
+    def test_each_wait_is_jittered_by_up_to_ten_seconds_either_way(self, clock, jitter):
+        clock.jitter = jitter
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = [
+            _quota_exceeded(), _quota_exceeded(), {"jobArn": self.JOB_ARN}
+        ]
+
+        _run(bedrock, _make_batch_config())
+
+        assert clock.sleeps == [60 + jitter, 60 + jitter]
+
+    def test_jittered_waits_spread_between_fifty_and_seventy_seconds(self, monkeypatch):
+        # The real random module, so workers refused together do not wait alike.
+        from graphrag_toolkit.lexical_graph.indexing.utils import batch_inference_utils
+
+        sleeps = []
+        monkeypatch.setattr(batch_inference_utils.time, "sleep", sleeps.append)
+        monkeypatch.setattr(batch_inference_utils, "wait_for_job_completion", MagicMock())
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = [_quota_exceeded()] * 20 + [{"jobArn": self.JOB_ARN}]
+
+        _run(bedrock, _make_batch_config())
+
+        assert len(sleeps) == 20
+        assert all(50 <= s <= 70 for s in sleeps)
+        assert len(set(sleeps)) > 1
+
+    def test_botocore_passes_the_quota_error_through_to_the_wait(self, clock):
+        # A real Bedrock client, built as GraphRAGConfig builds it, answered
+        # from a before-send handler. Each refusal reaches the wait as one
+        # call: botocore's standard retry mode does not retry this error.
+        import json
+        import boto3
+        from botocore.awsrequest import AWSResponse
+        from graphrag_toolkit.lexical_graph.config import ResilientClient
+
+        config = MagicMock()
+        config.session = boto3.Session(
+            aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1"
+        )
+        bedrock = ResilientClient(config, "bedrock")
+        calls = []
+
+        class Body:
+            def __init__(self, payload):
+                self.payload = json.dumps(payload).encode()
+
+            def stream(self, **kwargs):
+                yield self.payload
+
+        def respond(request, **kwargs):
+            calls.append(request)
+            if len(calls) <= 2:
+                return AWSResponse(
+                    request.url, 400,
+                    {"x-amzn-errortype": "ServiceQuotaExceededException", "content-type": "application/json"},
+                    Body({"message": QUOTA_MESSAGE}),
+                )
+            return AWSResponse(
+                request.url, 200, {"content-type": "application/json"},
+                Body({"jobArn": self.JOB_ARN}),
+            )
+
+        bedrock._client.meta.events.register("before-send.bedrock.CreateModelInvocationJob", respond)
+
+        with patch("time.sleep"):
+            job_arn = _run(bedrock, _make_batch_config())
+
+        assert job_arn == self.JOB_ARN
+        assert len(calls) == 3
+        assert clock.sleeps == [60, 60]
 
 
 # ---------------------------------------------------------------------------

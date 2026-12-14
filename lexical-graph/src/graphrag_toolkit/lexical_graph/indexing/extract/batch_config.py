@@ -38,6 +38,12 @@ class BatchConfig:
             across them). Under auto-tuning the user only needs to specify
             num_workers and max_batch_size; batch_size becomes a derived value.
             Default is False (fixed batch_size behavior).
+        max_quota_wait_seconds (int): How long to keep retrying the creation
+            of a batch job that Bedrock refuses because the quota on
+            in-progress and submitted batch inference jobs is full. The
+            creation is retried about once a minute until a job slot frees up
+            or this time passes. 0 fails on the first refusal. Default is 3600
+            (60 minutes).
     """
     role_arn:str
     region:str
@@ -50,6 +56,7 @@ class BatchConfig:
     max_num_concurrent_batches:int=3
     delete_on_success:bool=True
     auto_tune:bool=False
+    max_quota_wait_seconds:int=3600
 
     def __post_init__(self):
         # Imported lazily to avoid a circular import: batch_inference_utils
@@ -68,4 +75,9 @@ class BatchConfig:
             raise ValueError(
                 f'max_batch_size ({self.max_batch_size}) is larger than the '
                 f'maximum allowed by Bedrock ({BEDROCK_MAX_BATCH_SIZE})'
+            )
+        if self.max_quota_wait_seconds < 0:
+            raise ValueError(
+                f'max_quota_wait_seconds ({self.max_quota_wait_seconds}) '
+                f'cannot be negative'
             )
