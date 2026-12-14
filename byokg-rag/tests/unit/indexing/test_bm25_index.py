@@ -46,6 +46,14 @@ class TestTokenize:
         assert tokenize('क्\u200dष') == ['क्\u200dष']
         assert tokenize('می\u200cروم') == ['می\u200cروم']
 
+    def test_marks_and_joiners_cannot_start_a_token(self):
+        assert tokenize('👩\u200d👩\u200d👧') == []
+        assert tokenize('\u0323') == []
+        assert tokenize('\u200dq') == ['q']
+
+    def test_underscore_splits_non_ascii_words(self):
+        assert tokenize('café_noir') == ['café', 'noir']
+
     def test_words_that_differ_only_by_a_mark_are_different_terms(self):
         """Read as a word break, both of these are the single term 'क'"""
         index = BM25Index([tokenize('का दाम'), tokenize('कि दाम')])

@@ -22,18 +22,12 @@ QUERY_STOPWORDS = frozenset(
 
 
 def _in_word(char: str) -> bool:
-    """Whether char belongs to the word around it.
-
-    Like \\w, plus the marks and the joiners that sit inside a word in scripts such as
-    Devanagari or Persian: a vowel sign is a code point of its own and NFC does not
-    compose it, and a zero-width non-joiner is part of the word it joins. The same rule
-    as indexing/fuzzy_string.py's _in_word(), so both tokenizers agree.
-    """
+    """Whether char can continue a token that started with a letter or digit."""
     return char.isalnum() or unicodedata.category(char)[0] == 'M' or char in '\u200c\u200d'
 
 
 def tokenize(text: str) -> List[str]:
-    """Lowercased runs of letters or digits: 'award received (1990)' -> ['award', 'received', '1990'].
+    """Case-folded words starting with a letter or digit, retaining marks and joiners.
     NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one.
 
     A mark or a joiner stays inside the word it sits in. Read as a word break, a
@@ -45,7 +39,7 @@ def tokenize(text: str) -> List[str]:
     tokens: List[str] = []
     word: List[str] = []
     for char in folded:
-        if _in_word(char):
+        if char.isalnum() or (word and _in_word(char)):
             word.append(char)
         elif word:
             tokens.append(''.join(word))
