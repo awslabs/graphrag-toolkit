@@ -356,6 +356,40 @@ Person|works at|Company
         # When subject is not in entities, it creates local entity and adds to details
         assert len(statement.details) > 0 or len(statement.facts) > 0
     
+    def test_attribute_complement_preserves_underscores(self):
+        raw_text = """topic: Orders API
+entities:
+Orders API|Service
+proposition: Orders API reads ORDERS_DB_MAX_CONN
+entity-attributes:
+Orders API|READS_SETTING|ORDERS_DB_MAX_CONN
+Orders API|EXPORTS_TO|s3://example-exports/daily_orders/
+"""
+        topics, garbage = parse_extracted_topics(raw_text)
+        assert garbage == []
+        statement = topics.topics[0].statements[0]
+        assert [(fact.predicate.value, fact.complement.value) for fact in statement.facts] == [
+            ("READS SETTING", "ORDERS_DB_MAX_CONN"),
+            ("EXPORTS TO", "s3://example-exports/daily_orders/"),
+        ]
+
+    def test_unlisted_subject_and_detail_preserve_literal_values(self):
+        raw_text = """topic: Orders API
+entities:
+Orders API|Service
+proposition: Export Job writes to s3://example-exports/daily_orders/
+entity-attributes:
+Export_Job|WRITES_TO|s3://example-exports/daily_orders/
+"""
+        topics, garbage = parse_extracted_topics(raw_text)
+        assert garbage == []
+        statement = topics.topics[0].statements[0]
+        fact = statement.facts[0]
+        assert fact.subject.value == "Export_Job"
+        assert fact.predicate.value == "WRITES TO"
+        assert fact.complement.value == "s3://example-exports/daily_orders/"
+        assert statement.details == ["Export_Job WRITES TO s3://example-exports/daily_orders/"]
+
     def test_parse_skips_empty_lines(self):
         """Verify parsing skips empty lines."""
         raw_text = """topic: Test
