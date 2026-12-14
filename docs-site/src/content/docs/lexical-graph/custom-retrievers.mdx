@@ -165,7 +165,7 @@ A query with no such label, or with the label written without backticks, is not 
 
 The weight scales `max_search_results` for that retriever. With `weight=0.5` and the default `max_search_results` of 5, your retriever gets 3. If `max_search_results` is `None` (no limit), the weight has nothing to scale, and your retriever gets `None` too.
 
-A weight must be a number of 0 or more. A negative, `NaN`, infinite, text or `bool` weight raises a `ValueError` when you build the `WeightedTraversalBasedRetriever`. A weight of 0 gives that retriever no results only while `max_search_results` is set. If `max_search_results` is `None`, there is no cap to scale, so a weight of 0 does not limit that retriever.
+A weight must be a number of 0 or more. A negative, `NaN`, infinite, text or `bool` weight raises a `ValueError` when you build the `WeightedTraversalBasedRetriever`. While `max_search_results` is set, a weight of 0 leaves that retriever class out of the search: it is not built and adds no results. If `max_search_results` is `None`, there is no cap to scale, so a weight of 0 has no effect.
 
 `retriever_kwargs` are extra constructor arguments for your class. They win over some of the values the composite sets, for example `reranker`.
 
@@ -179,7 +179,7 @@ except ValueError as e:
 ```
 
 ```text
-retriever_kwargs for LongTopicsSearch must not set ['graph_store']: the toolkit supplies these (tenant-wrapped stores, filter_config with versioning, entity_contexts, processor_args, formatting_processors, max_search_results)
+retriever_kwargs for LongTopicsSearch must not set ['graph_store']: the composite sets these
 ```
 
 `retriever_kwargs` must be a dict. Anything else raises a `TypeError`.
@@ -284,7 +284,7 @@ The engine warns you with a `UserWarning` when a setting will not be applied. Th
 | A subclass of `TraversalBasedBaseRetriever` | Its `filter_config` is not the engine's, for example when versioning is on |
 | Any instance | `weight` is not `1.0` |
 | Any instance | `retriever_kwargs` is not empty |
-| An instance that is not a `TraversalBasedBaseRetriever`, such as the adapter, with default weight and no `retriever_kwargs` | Never. It gets no tenant or versioning check, because the toolkit cannot scope or version what it wraps. It must scope itself |
+| An instance that is not a `TraversalBasedBaseRetriever`, such as the adapter | The engine's tenant is not the default tenant. The toolkit cannot see or scope what the instance wraps, so the warning says it must scope itself to that tenant. The default tenant gets no such warning |
 
 ```python
 instance = LongTopicsSearch(graph_store, vector_store, min_length=30)
@@ -308,7 +308,7 @@ An instance of a `TraversalBasedBaseRetriever` also needs `formatting_processors
 ### Multi-tenancy
 
   - **Class form.** The graph store rewrites the toolkit's labels for the tenant, as it does for the built-in retrievers. Your queries must follow [the label rule](#the-label-rule). The vector store is wrapped for the tenant, and its indexes are marked not writable. Treat it as read only: do not write to it or delete from it.
-  - **Adapter.** The toolkit does not scope or version what the wrapped retriever reads. A tenant id on the engine does not change it. Build the wrapped retriever over an index that holds only that tenant's data. The engine does not check this case, so the retriever must scope itself.
+  - **Adapter.** The toolkit does not scope or version what the wrapped retriever reads. A tenant id on the engine does not change it. Build the wrapped retriever over an index that holds only that tenant's data. The engine cannot check this case. For a tenant other than the default it warns that the retriever must scope itself.
   - **Instance form.** No scoping. The engine warns when the tenant of the instance's store wrappers differs from the engine's tenant. See the warning above.
   - A class that ignores the stores it is given and opens its own connection is not scoped. That is your responsibility.
 
