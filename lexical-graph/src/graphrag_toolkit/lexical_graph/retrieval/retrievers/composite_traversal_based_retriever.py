@@ -55,9 +55,9 @@ class WeightedTraversalBasedRetriever:
 
     Raises:
         TypeError: If `retriever_kwargs` is not a dict.
-        ValueError: If `weight` is not a finite number of 0 or more (0 returns no results when
-            `max_search_results` is set; with `max_search_results=None` there is no cap, so a weight of 0
-            does not cap that retriever).
+        ValueError: If `weight` is not a finite number of 0 or more. For a retriever class, a weight of 0
+            with `max_search_results` set leaves that class out of the search, so it adds no results; with
+            `max_search_results=None` there is no cap, so a weight of 0 has no effect.
         TypeError: If `retriever` is neither a class nor a `BaseRetriever` instance (for example a string).
         TypeError: If `retriever` is a class that is not a `TraversalBasedBaseRetriever` subclass
             (pass an instance wrapped in `ExternalRetrieverAdapter` instead).
@@ -266,6 +266,10 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
                 sub_args['max_search_results'] = math.ceil(self.args.max_search_results * wr.weight)
             sub_args['reranker'] = 'tfidf'
             sub_args['enrich_query'] = False
+
+            if not isinstance(wr.retriever, BaseRetriever) and sub_args.get('max_search_results') == 0:
+                # Sub-retrievers are built without formatting processors, so nothing would apply the limit of 0
+                continue
 
             if not isinstance(wr.retriever, BaseRetriever):
                 # The field is mutable, so check again just before the kwargs are merged
