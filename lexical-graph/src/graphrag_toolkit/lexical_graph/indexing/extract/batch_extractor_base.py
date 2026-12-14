@@ -145,6 +145,23 @@ class BatchExtractorBase(BaseExtractor):
         )
         return False
 
+    def _read_output(self, output_dir:str, input_filename:str, node_batch:List[TextNode]):
+        """
+        Read a job's results for node_batch. The non-batch extractor redoes
+        any record the job failed, starting from that record's node. A redo
+        that extracts nothing counts as a failed record.
+        """
+        nodes = {node.node_id: node for node in node_batch}
+
+        def retry(record_id):
+            [extracted] = self._run_non_batch_extractor([nodes[record_id]])
+            extraction = extracted[record_id]
+            if not (any(extraction.values()) if isinstance(extraction, dict) else extraction):
+                raise ValueError('the on-demand extraction returned nothing')
+            return extraction
+
+        return list(process_batch_output_sync(output_dir, input_filename, self.llm, retry_failed_record=retry))
+
     def _resubmitting(self, record:PartitionRecord, why:str, level:int=logging.INFO) -> None:
         """Say why an earlier run's job is not being reused. The caller then resubmits."""
         logger.log(
@@ -169,7 +186,7 @@ class BatchExtractorBase(BaseExtractor):
 
         return not key_prefix or output_path.startswith(f'{key_prefix.strip("/")}/')
 
-    def _recover_partition(self, record:PartitionRecord, expected:int, s3_client, bedrock_client):
+    def _recover_partition(self, record:PartitionRecord, node_batch:List[TextNode], s3_client, bedrock_client):
         """
         The results of a job an earlier run already paid for, or None if there
         are none to be had.
@@ -232,11 +249,11 @@ class BatchExtractorBase(BaseExtractor):
                 s3_client, self.batch_config.bucket_name, record.output_path,
                 record.input_filename, output_dir
             )
-            results = list(process_batch_output_sync(output_dir, record.input_filename, self.llm))
+            results = self._read_output(output_dir, record.input_filename, node_batch)
         except Exception as e:
             return self._resubmitting(record, f'Could not read the output of a completed job [error: {e!s}]', logging.WARNING)
 
-        if not self._describes_every_node(len(results), expected, record.partition_id, record.job_name):
+        if not self._describes_every_node(len(results), len(node_batch), record.partition_id, record.job_name):
             return None
 
         if self.batch_config.delete_on_success:
@@ -254,7 +271,7 @@ class BatchExtractorBase(BaseExtractor):
             recorded = self.manifest_store.read(partition, s3_client) if partition else None
 
             if recorded is not None:
-                recovered = self._recover_partition(recorded, len(node_batch), s3_client, bedrock_client)
+                recovered = self._recover_partition(recorded, node_batch, s3_client, bedrock_client)
                 if recovered is not None:
                     self.manifest_store.write(replace(recorded, state=COMPLETE), s3_client)
                     return recovered
@@ -355,7 +372,7 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch outputs] Batch output files ready [files: {output_file_stats}]')
 
             # 4 - Once complete, process batch output
-            results = list(process_batch_output_sync(output_dir, input_filename, self.llm))
+            results = self._read_output(output_dir, input_filename, node_batch)
 
             # Left as submitted when the output is short, so a restart redoes it.
             if partition and self._describes_every_node(len(results), len(node_batch), partition, submitted.get('job_name')):

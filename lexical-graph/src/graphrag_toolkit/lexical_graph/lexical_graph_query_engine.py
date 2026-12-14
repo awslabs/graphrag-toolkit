@@ -56,8 +56,9 @@ def _warn_on_unapplied_instance_settings(retrievers, tenant_id, filter_config):
     the tenant of the wrappers only, not the database behind them: a guard rail, not proof of isolation.
     Stores that are not wrapped count as the default tenant, so the check also runs for the default tenant.
 
-    Instances that are not traversal retrievers, such as an ExternalRetrieverAdapter, get no tenant check:
-    the toolkit cannot scope or version what they wrap, so each one must scope itself.
+    Instances that are not traversal retrievers, such as an ExternalRetrieverAdapter, cannot be checked: the
+    toolkit cannot see or scope what they wrap. For a tenant other than the default, each one gets a warning
+    that it must scope itself to that tenant. The default tenant gets no such warning.
     """
     for entry in retrievers or []:
         wr = entry if isinstance(entry, WeightedTraversalBasedRetriever) else WeightedTraversalBasedRetriever(retriever=entry)
@@ -74,6 +75,8 @@ def _warn_on_unapplied_instance_settings(retrievers, tenant_id, filter_config):
                                else 'its stores are scoped to another tenant, not the default tenant')
             if instance.filter_config.source_filters != filter_config.source_filters:
                 reasons.append("its filter_config is not the engine's, so versioning and filters apply only after retrieval")
+        elif not tenant_id.is_default_tenant():
+            reasons.append(f"it is not tenant-scoped by the toolkit; it must scope itself to tenant '{tenant_id.value}'")
         if wr.weight != 1.0:
             reasons.append(f'weight {wr.weight} is ignored')
         if wr.retriever_kwargs:

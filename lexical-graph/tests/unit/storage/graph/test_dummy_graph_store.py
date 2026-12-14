@@ -204,3 +204,18 @@ class TestDummyGraphStoreErrorHandling:
         
         assert isinstance(result, list)
         assert len(result) == 0
+
+
+def test_not_implemented_operation_is_raised_once_with_its_cause():
+    """A store that does not implement an operation must fail on the first attempt, with the NotImplementedError as the cause."""
+    from graphrag_toolkit.lexical_graph.errors import GraphQueryError
+    from graphrag_toolkit.lexical_graph.storage.graph import GraphQueryOperation
+
+    store = DummyGraphStore()
+    with patch.object(DummyGraphStore, '_execute_operation', side_effect=NotImplementedError('no')) as execute, \
+            pytest.raises(GraphQueryError) as exc_info:
+        store.execute_query_with_retry('MATCH (n) RETURN n', {}, max_attempts=3, max_wait=0,
+                                       operation=GraphQueryOperation.SEARCH_BY_CHUNKS)
+
+    assert execute.call_count == 1
+    assert isinstance(exc_info.value.__cause__, NotImplementedError)

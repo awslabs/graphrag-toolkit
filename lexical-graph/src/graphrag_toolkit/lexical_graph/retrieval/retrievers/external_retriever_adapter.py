@@ -32,7 +32,8 @@ class ExternalRetrieverAdapter(BaseRetriever):
 
     Limits:
     - The toolkit does not scope the wrapped retriever by tenant or version. The caller must do it: an
-      engine with a tenant id does not change what the wrapped retriever reads. Adapter results always
+      engine with a tenant id does not change what the wrapped retriever reads (the engine warns about this when
+      the tenant is not the default one). Adapter results always
       count as current (default versioning).
     - All node metadata is copied to the source, with no size cap, and can reach the LLM prompt. With the
       default source formatter every value is printed into the prompt and the longest becomes the source

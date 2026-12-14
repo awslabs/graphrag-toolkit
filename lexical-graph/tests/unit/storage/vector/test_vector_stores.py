@@ -3,6 +3,9 @@
 
 """Tests for VectorStore base + MultiTenantVectorStore + ReadOnlyVectorStore."""
 
+import copy
+import gc
+import pickle
 import threading
 import time
 
@@ -19,6 +22,7 @@ from graphrag_toolkit.lexical_graph.storage.vector.multi_tenant_vector_store imp
 from graphrag_toolkit.lexical_graph.storage.vector.read_only_vector_store import (
     ReadOnlyVectorStore,
 )
+from graphrag_toolkit.lexical_graph.storage.vector import vector_store as vector_store_module
 from graphrag_toolkit.lexical_graph.storage.vector.vector_store import VectorStore
 
 
@@ -197,7 +201,8 @@ class TestReadOnlyWrappersShareClient:
 
     def test_read_only_wrappers_over_one_store_share_one_client_and_one_create(self):
         inner, index = self._store()
-        clients = [ReadOnlyVectorStore.wrap(inner).get_index('chunk').client for _ in range(5)]
+        wrappers = [ReadOnlyVectorStore.wrap(inner) for _ in range(5)]
+        clients = [w.get_index('chunk').client for w in wrappers]
         assert all(c is clients[0] for c in clients)
         assert index.created == ['chunk']
 
@@ -220,8 +225,8 @@ class TestReadOnlyWrappersShareClient:
     def test_read_only_over_tenant_store_keeps_the_tenant_client(self):
         inner, _ = self._store()
         tenant_store = MultiTenantVectorStore.wrap(inner, TenantId(value='t1'))
-        first = ReadOnlyVectorStore.wrap(tenant_store).get_index('chunk')
-        second = ReadOnlyVectorStore.wrap(tenant_store).get_index('chunk')
+        wrappers = [ReadOnlyVectorStore.wrap(tenant_store) for _ in range(2)]
+        first, second = [w.get_index('chunk') for w in wrappers]
         assert first.client is second.client
         assert first.underlying_index_name() == tenant_store.get_index('chunk').underlying_index_name()
 
@@ -231,14 +236,16 @@ class TestReadOnlyWrappersShareClient:
     @pytest.mark.parametrize('tenant', [None, 't1'])
     def test_engine_chains_over_one_store_make_one_client_and_one_create(self, tenant):
         inner, index = self._store()
-        clients = [chain.get_index('chunk').client for chain in self._chains(inner, tenant)]
+        chains = self._chains(inner, tenant)
+        clients = [chain.get_index('chunk').client for chain in chains]
         assert all(c is clients[0] for c in clients)
         assert len(index.created) == 1
 
     def test_two_tenants_over_one_store_get_separate_clients_and_names(self):
         inner, index = self._store()
-        one = [c.get_index('chunk') for c in self._chains(inner, 't1')]
-        two = [c.get_index('chunk') for c in self._chains(inner, 't2')]
+        chains_one, chains_two = self._chains(inner, 't1'), self._chains(inner, 't2')
+        one = [c.get_index('chunk') for c in chains_one]
+        two = [c.get_index('chunk') for c in chains_two]
         clients = {id(i.client) for i in one + two}
         assert len(clients) == 2
         assert len(index.created) == 2 and len(set(index.created)) == 2
@@ -254,11 +261,13 @@ class TestReadOnlyWrappersShareClient:
             return slow_copy(index, **update)
 
         monkeypatch.setattr(_CountingIndex, 'copy_with', copy_with)
-        results, barrier = [], threading.Barrier(16)
+        results, wrappers, barrier = [], [], threading.Barrier(16)
 
         def build(tenant):
             barrier.wait()
-            results.append((tenant, ReadOnlyVectorStore.wrap(MultiTenantVectorStore.wrap(inner, TenantId(value=tenant))).get_index('chunk')))
+            wrapper = ReadOnlyVectorStore.wrap(MultiTenantVectorStore.wrap(inner, TenantId(value=tenant)))
+            wrappers.append(wrapper)  # engines keep their wrappers; the cache holds copies weakly
+            results.append((tenant, wrapper.get_index('chunk')))
 
         threads = [threading.Thread(target=build, args=('t1' if n % 2 else 't2',)) for n in range(16)]
         for t in threads:
@@ -267,6 +276,135 @@ class TestReadOnlyWrappersShareClient:
             t.join()
         for tenant in ('t1', 't2'):
             assert len({id(i) for t, i in results if t == tenant}) == 1
+
+    @staticmethod
+    def _cache_size(inner):
+        return len(inner._derived_indexes)
+
+    def test_copies_are_dropped_once_no_wrapper_holds_them(self, monkeypatch):
+        monkeypatch.setattr(vector_store_module, '_RECENT_DERIVED_INDEXES', 0)  # weak sharing only
+        inner, index = self._store()
+        chains = self._chains(inner, 't1')
+        for chain in chains:
+            chain.get_index('chunk').client
+        assert self._cache_size(inner) == 2  # the tenant copy and its read-only copy
+        del chain, chains
+        gc.collect()
+        assert self._cache_size(inner) == 0
+        fresh_chain = self._chains(inner, 't1', n=1)[0]
+        fresh_chain.get_index('chunk').client
+        assert len(index.created) == 2  # a fresh copy, so a fresh client and create call
+        assert self._cache_size(inner) == 2
+
+    def test_many_tenants_created_and_dropped_leave_the_cache_empty(self, monkeypatch):
+        monkeypatch.setattr(vector_store_module, '_RECENT_DERIVED_INDEXES', 0)  # weak sharing only
+        inner, _ = self._store()
+        for n in range(1000):
+            self._chains(inner, f'tenant{n}', n=1)[0].get_index('chunk').client
+        gc.collect()
+        assert self._cache_size(inner) == 0
+
+    def test_sequential_engines_share_one_client_and_one_create(self):
+        # An engine per call, dropped after each call (as the MCP server does)
+        inner, index = self._store()
+        clients = []
+        for _ in range(5):
+            chain = self._chains(inner, 't1', n=1)[0]
+            clients.append(chain.get_index('chunk').client)
+            del chain
+            gc.collect()
+        assert all(c is clients[0] for c in clients)
+        assert len(index.created) == 1
+
+    def test_sequential_engines_of_two_tenants_keep_separate_clients(self):
+        inner, index = self._store()
+        clients = {}
+        for tenant in ('t1', 't2', 't1', 't2', 't1'):
+            chain = self._chains(inner, tenant, n=1)[0]
+            clients.setdefault(tenant, set()).add(id(chain.get_index('chunk').client))
+            del chain
+            gc.collect()
+        assert len(clients['t1']) == 1 and len(clients['t2']) == 1 and clients['t1'] != clients['t2']
+        assert len(index.created) == 2 and len(set(index.created)) == 2
+
+    def test_recent_copies_are_bounded_and_the_oldest_goes_first(self, monkeypatch):
+        monkeypatch.setattr(vector_store_module, '_RECENT_DERIVED_INDEXES', 4)  # two tenants: a copy and a read-only copy each
+        inner, index = self._store()
+
+        def use(tenant):
+            chain = self._chains(inner, tenant, n=1)[0]
+            chain.get_index('chunk').client
+
+        for tenant in ('t1', 't2', 't1', 't3'):  # t2 is now the least recently used
+            use(tenant)
+        gc.collect()
+        assert len(inner._recent_indexes) == 4
+        names = [h.index.underlying_index_name() for h in inner._recent_indexes.values()]  # oldest first
+        assert names == ['chunk_t1', 'chunk_t1', 'chunk_t3', 'chunk_t3']
+        assert self._cache_size(inner) == 4  # nothing outside the LRU is kept
+        use('t2')  # was dropped: a fresh copy and client
+        assert index.created.count('chunk_t2') == 2
+        use('t3')  # still warm
+        assert index.created.count('chunk_t3') == 1
+
+    def test_many_tenants_leave_only_the_recent_ones_held(self, monkeypatch):
+        monkeypatch.setattr(vector_store_module, '_RECENT_DERIVED_INDEXES', 8)
+        inner, _ = self._store()
+        for n in range(1000):
+            self._chains(inner, f'tenant{n}', n=1)[0].get_index('chunk').client
+        gc.collect()
+        assert len(inner._recent_indexes) == 8
+        assert self._cache_size(inner) == 8
+
+    def test_an_evicted_copy_a_live_engine_holds_stays_shared(self, monkeypatch):
+        monkeypatch.setattr(vector_store_module, '_RECENT_DERIVED_INDEXES', 2)
+        inner, index = self._store()
+        live = self._chains(inner, 't1', n=1)[0]
+        client = live.get_index('chunk').client
+        for n in range(10):
+            self._chains(inner, f'other{n}', n=1)[0].get_index('chunk').client
+        gc.collect()
+        assert all(k[0] != 'chunk_t1' for k in inner._recent_indexes)  # evicted from the LRU
+        again = self._chains(inner, 't1', n=1)[0]
+        assert again.get_index('chunk').client is client  # still shared with the live engine
+        assert index.created.count('chunk_t1') == 1
+
+    def test_a_copy_an_engine_still_holds_is_not_collected(self):
+        inner, index = self._store()
+        chain = self._chains(inner, 't1', n=1)[0]
+        client = chain.get_index('chunk').client
+        gc.collect()
+        assert chain.get_index('chunk').client is client  # same copy, no second client
+        other = self._chains(inner, 't1', n=1)[0]
+        assert other.get_index('chunk').client is client
+        assert len(index.created) == 1
+
+    def test_dropped_tenant_does_not_affect_a_live_one(self, monkeypatch):
+        monkeypatch.setattr(vector_store_module, '_RECENT_DERIVED_INDEXES', 0)  # weak sharing only
+        inner, _ = self._store()
+        live = self._chains(inner, 't1', n=1)[0]
+        client = live.get_index('chunk').client
+        self._chains(inner, 't2', n=1)[0].get_index('chunk').client
+        gc.collect()
+        assert self._cache_size(inner) == 2
+        assert live.get_index('chunk').client is client
+
+    def test_stores_with_cached_copies_can_be_pickled(self):
+        inner, _ = self._store()
+        chain = self._chains(inner, 't1', n=1)[0]
+        chain.get_index('chunk')
+        restored = pickle.loads(pickle.dumps(chain))
+        assert restored.get_index('chunk').tenant_id.value == 't1'
+        assert len(restored.inner.inner._recent_indexes) == 2  # rebuilt empty, then filled by the call above
+
+    def test_deepcopy_starts_with_empty_caches(self):
+        inner, _ = self._store()
+        chain = self._chains(inner, 't1', n=1)[0]
+        chain.get_index('chunk')
+        assert inner._recent_indexes and inner._derived_indexes
+        copied = copy.deepcopy(inner)
+        assert not copied._recent_indexes and not copied._derived_indexes and not copied._held_indexes
+        assert inner._recent_indexes and inner._derived_indexes  # the original keeps its caches
 
     def test_same_tenant_rewrap_returns_wrapper_and_other_tenant_raises(self):
         inner, _ = self._store()

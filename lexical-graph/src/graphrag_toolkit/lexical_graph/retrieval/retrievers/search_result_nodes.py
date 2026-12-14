@@ -20,7 +20,9 @@ _EXPECTED = (
 _SOURCE_HINT = (
     "A node's source must be an object ({\"sourceId\": ..., \"metadata\": {}, \"versioning\": {}}), not a string: "
     'a string source is rejected in every composite. '
-    'Change the retriever to return a source object.'
+    'Change the retriever to return a source object. '
+    'If this is a built-in retriever passed as an instance, build it with `formatting_processors=[]`, '
+    'or pass the class instead.'
 )
 _FIX_HINT = 'A retriever that returns plain text must be wrapped: use ExternalRetrieverAdapter(your_retriever) from graphrag_toolkit.lexical_graph.retrieval.retrievers.'
 

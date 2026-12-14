@@ -22,7 +22,6 @@ from llama_index.llms.bedrock_converse import BedrockConverse
 from llama_index.llms.anthropic.utils import blocks_to_anthropic_blocks
 from llama_index.llms.bedrock_converse.utils import messages_to_converse_messages
 from llama_index.core.schema import TextNode
-from llama_index.core.prompts import PromptTemplate
 from llama_index.core.base.llms.types import ChatMessage, MessageRole, TextBlock
 
 
@@ -469,25 +468,22 @@ def get_parse_output_text_fn(model_id:str):
         return _parse_output_text(json_data, provider.output_path, provider.output_mode)
     return parse_output
 
-def process_batch_output_sync(local_output_directory:str, input_filename:str, llm:LLMCache):
-    
+def process_batch_output_sync(local_output_directory:str, input_filename:str, llm:LLMCache, *,
+                              retry_failed_record:Callable[[str], Any]):
+    """
+    Yield (record_id, output) for every record in a batch job's output.
+
+    retry_failed_record(record_id) redoes a record the job failed. A retry
+    that raises yields None.
+    """
     success_count = 0
     failure_count = 0
-   
+
     process_output_start = time.time()
 
     parse_output_text = get_parse_output_text_fn(llm.llm.model)
 
     logger.debug(f'[Batch outputs] Started processing all outputs for {input_filename}')
-
-    def process_failed_record(record_id, text, error):
-        try:
-            response = llm.predict(PromptTemplate(text))
-            return (record_id, response)
-        except Exception as e:
-            logger.error(f'[Batch outputs] Error processing failed record {record_id}: {str(e)} [original_error: {str(error)}]')
-            return (record_id, None)
-
 
     error_records = []
 
@@ -505,25 +501,29 @@ def process_batch_output_sync(local_output_directory:str, input_filename:str, ll
                         success_count += 1
                         yield (record_id, model_output_text)
                     else:
-                        error_records.append((record_id, json_data.get('modelInput', {}).get('messages', [{}])[0].get('content', [{}])[0].get('text', ''), error))
+                        error_records.append((record_id, error))
 
     if error_records:
         total_count = success_count + len(error_records)
         counts = f'succeeded: {success_count}, failed: {len(error_records)}, total: {total_count}'
         any_recoverable = any(
             isinstance(error, dict) and (error.get('retryable') is True or error.get('expired') is True)
-            for (_, _, error) in error_records
+            for (_, error) in error_records
         )
         if not success_count and not any_recoverable:
-            first_error = error_records[0][2]
+            first_error = error_records[0][1]
             first_error_message = (first_error.get('errorMessage') or first_error.get('errorCode') or first_error) if isinstance(first_error, dict) else first_error
             logger.error(f'[Batch outputs] Batch job failed every record [input_file: {input_filename}, {counts}]')
             raise BatchJobError(f'Batch job failed every record [input_file: {input_filename}, {counts}] - {first_error_message}')
         logger.warning(f'[Batch outputs] Batch job failed records, processing them individually [input_file: {input_filename}, {counts}]')
 
-    for (record_id, text, error) in error_records:
-        (record_id, response) = process_failed_record(record_id, text, error)
-        if response:
+    for (record_id, error) in error_records:
+        try:
+            response = retry_failed_record(record_id)
+        except Exception as e:
+            logger.error(f'[Batch outputs] Error processing failed record {record_id}: {str(e)} [original_error: {str(error)}]')
+            response = None
+        if response is not None:
             success_count += 1
         else:
             failure_count += 1

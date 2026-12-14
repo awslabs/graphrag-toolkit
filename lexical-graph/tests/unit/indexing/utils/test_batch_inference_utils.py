@@ -822,34 +822,34 @@ class TestRecordsTheBatchJobReportsAsErrors:
             },
         }
 
-    def _process(self, tmp_path, records, files=None):
+    def _process(self, tmp_path, records, files=None, model_id=None):
         for (name, file_records) in (files or {'in.jsonl.out': records}).items():
             with open(tmp_path / name, 'w', encoding='utf-8') as f:
                 for record in file_records:
                     f.write(json.dumps(record) + '\n')
         llm = Mock()
-        llm.llm.model = self.model_id
-        llm.predict.return_value = 'on demand'
-        return llm, (lambda: list(process_batch_output_sync(str(tmp_path), 'in.jsonl', llm)))
+        llm.llm.model = model_id or self.model_id
+        retry = Mock(return_value='on demand')
+        return retry, (lambda: list(process_batch_output_sync(str(tmp_path), 'in.jsonl', llm, retry_failed_record=retry)))
 
     def test_an_output_with_no_errors_is_used_as_it_is(self, tmp_path, caplog):
-        llm, process = self._process(tmp_path, [self._success('r1'), self._success('r2')])
+        retry, process = self._process(tmp_path, [self._success('r1'), self._success('r2')])
 
         with caplog.at_level('WARNING'):
             results = process()
 
         assert results == [('r1', 'batch r1'), ('r2', 'batch r2')]
-        llm.predict.assert_not_called()
+        retry.assert_not_called()
         assert not [r for r in caplog.records if r.levelname == 'WARNING']
 
     def test_some_errors_are_reported_and_redone_one_at_a_time(self, tmp_path, caplog):
-        llm, process = self._process(tmp_path, [self._success('r1'), self._error('r2'), self._error('r3')])
+        retry, process = self._process(tmp_path, [self._success('r1'), self._error('r2'), self._error('r3')])
 
         with caplog.at_level('WARNING'):
             results = process()
 
         assert sorted(results) == [('r1', 'batch r1'), ('r2', 'on demand'), ('r3', 'on demand')]
-        assert llm.predict.call_count == 2
+        assert [c.args for c in retry.call_args_list] == [('r2',), ('r3',)]
         warnings = [r.getMessage() for r in caplog.records if r.levelname == 'WARNING']
         assert len(warnings) == 1
         assert 'succeeded: 1' in warnings[0]
@@ -857,7 +857,7 @@ class TestRecordsTheBatchJobReportsAsErrors:
         assert 'total: 3' in warnings[0]
 
     def test_every_record_failing_fails_the_batch_before_any_record_is_redone(self, tmp_path):
-        llm, process = self._process(tmp_path, [self._error('r1'), self._error('r2'), self._error('r3')])
+        retry, process = self._process(tmp_path, [self._error('r1'), self._error('r2'), self._error('r3')])
 
         with pytest.raises(BatchJobError) as raised:
             process()
@@ -867,48 +867,48 @@ class TestRecordsTheBatchJobReportsAsErrors:
         assert 'failed: 3' in message
         assert 'total: 3' in message
         assert 'messages.0.content.0.type: Field required' in message
-        llm.predict.assert_not_called()
+        retry.assert_not_called()
 
     def test_every_record_failing_with_a_retryable_error_is_redone_one_at_a_time(self, tmp_path, caplog):
-        llm, process = self._process(tmp_path, [self._error('r1'), self._error('r2', retryable=True)])
+        retry, process = self._process(tmp_path, [self._error('r1'), self._error('r2', retryable=True)])
 
         with caplog.at_level('WARNING'):
             results = process()
 
         assert sorted(results) == [('r1', 'on demand'), ('r2', 'on demand')]
-        assert llm.predict.call_count == 2
+        assert retry.call_count == 2
         warnings = [r.getMessage() for r in caplog.records if r.levelname == 'WARNING']
         assert len(warnings) == 1
         assert 'succeeded: 0' in warnings[0]
 
     def test_every_record_failing_with_an_expired_record_is_redone_one_at_a_time(self, tmp_path):
-        llm, process = self._process(tmp_path, [self._error('r1'), self._error('r2', expired=True)])
+        retry, process = self._process(tmp_path, [self._error('r1'), self._error('r2', expired=True)])
 
         results = process()
 
         assert sorted(results) == [('r1', 'on demand'), ('r2', 'on demand')]
-        assert llm.predict.call_count == 2
+        assert retry.call_count == 2
 
     def test_an_error_that_does_not_say_whether_it_can_be_retried_is_not_retried(self, tmp_path):
-        llm, process = self._process(tmp_path, [self._error('r1', errorCode=500), self._error('r2', errorCode=500)])
+        retry, process = self._process(tmp_path, [self._error('r1', errorCode=500), self._error('r2', errorCode=500)])
 
         with pytest.raises(BatchJobError) as raised:
             process()
 
         assert str(raised.value).endswith(' - 500')
-        llm.predict.assert_not_called()
+        retry.assert_not_called()
 
     def test_an_error_with_no_message_or_code_is_named_by_its_contents(self, tmp_path):
-        llm, process = self._process(tmp_path, [self._error('r1', detail='throttled'), self._error('r2', detail='throttled')])
+        retry, process = self._process(tmp_path, [self._error('r1', detail='throttled'), self._error('r2', detail='throttled')])
 
         with pytest.raises(BatchJobError) as raised:
             process()
 
         assert str(raised.value).endswith(" - {'detail': 'throttled'}")
-        llm.predict.assert_not_called()
+        retry.assert_not_called()
 
     def test_a_success_in_another_output_file_keeps_the_batch(self, tmp_path):
-        llm, process = self._process(tmp_path, None, files={
+        retry, process = self._process(tmp_path, None, files={
             'in.jsonl.out': [self._error('r1'), self._error('r2')],
             'in.jsonl.1.out': [self._success('r3')],
         })
@@ -916,3 +916,37 @@ class TestRecordsTheBatchJobReportsAsErrors:
         results = process()
 
         assert sorted(results) == [('r1', 'on demand'), ('r2', 'on demand'), ('r3', 'batch r3')]
+
+    @pytest.mark.parametrize('model_id, model_output', [
+        ('us.amazon.nova-pro-v1:0', {'output': {'message': {'content': [{'text': 'batch r1'}]}}}),
+        ('us.anthropic.claude-3-5-sonnet-20241022-v2:0', {'content': [{'type': 'text', 'text': 'batch r1'}]}),
+        ('us.meta.llama3-3-70b-instruct-v1:0', {'generation': 'batch r1'}),
+        ('us.meta.llama4-maverick-17b-instruct-v1:0', {'generation': 'batch r1'}),
+    ])
+    def test_a_failed_record_is_redone_by_the_retry_for_every_model_family(self, tmp_path, model_id, model_output):
+        """A failed record must be redone by the caller's retry, whatever shape its modelInput has."""
+        model_input = get_request_body(
+            Mock(model=model_id),
+            [ChatMessage(role=MessageRole.USER, content='Extract from: the chunk')],
+            {'max_tokens': 100, 'temperature': 0.0},
+        )
+        retry, process = self._process(tmp_path, [
+            {'recordId': 'r1', 'modelInput': model_input, 'modelOutput': model_output},
+            {'recordId': 'r2', 'modelInput': model_input, 'error': {'errorCode': 503, 'retryable': True}},
+        ], model_id=model_id)
+
+        results = process()
+
+        assert sorted(results) == [('r1', 'batch r1'), ('r2', 'on demand')]
+        retry.assert_called_once_with('r2')
+
+    def test_a_retry_that_raises_returns_none_for_that_record(self, tmp_path, caplog):
+        """A retry that raises must leave that record as None and keep the rest."""
+        retry, process = self._process(tmp_path, [self._success('r1'), self._error('r2')])
+        retry.side_effect = RuntimeError('throttled')
+
+        with caplog.at_level('ERROR'):
+            results = process()
+
+        assert sorted(results) == [('r1', 'batch r1'), ('r2', None)]
+        assert any('r2' in r.getMessage() and 'throttled' in r.getMessage() for r in caplog.records)

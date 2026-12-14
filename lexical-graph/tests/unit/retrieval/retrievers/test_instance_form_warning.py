@@ -12,6 +12,7 @@ from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
 
+from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.lexical_graph_query_engine import LexicalGraphQueryEngine
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.retrieval.model import SearchResult, Source, Statement, Topic, Versioning
@@ -64,7 +65,11 @@ class _Plain(BaseRetriever):
 
 @pytest.fixture(autouse=True)
 def _offline():
+    # The LLM and embedding model are set so the engine never builds a Bedrock client,
+    # which needs an AWS region (CI has none)
     with patch(f'{_ENGINE_MODULE}.LLMCache', autospec=True), \
+         patch.object(GraphRAGConfig, '_response_llm', MagicMock()), \
+         patch.object(GraphRAGConfig, '_embed_model', MagicMock()), \
          patch(f'{_ENGINE_MODULE}.to_embedded_query', side_effect=lambda q, _model: q), \
          patch(f'{_BASE_MODULE}.ChunkStoreFactory'), \
          patch.object(TraversalBasedBaseRetriever, '_init'), \
@@ -194,8 +199,27 @@ class TestFilter:
 
 class TestNonTraversalInstances:
     @pytest.mark.parametrize('make', [lambda: _Plain(), lambda: ExternalRetrieverAdapter(_Plain())])
-    def test_plain_instance_does_not_warn_even_with_tenant_and_versioning(self, make):
-        assert _warned([make()], tenant_id='t1', versioning=True) == []
+    def test_default_tenant_does_not_warn_even_with_versioning(self, make):
+        assert _warned([make()], versioning=True) == []
+
+    @pytest.mark.parametrize('make, name', [(lambda: _Plain(), '_Plain'),
+                                            (lambda: ExternalRetrieverAdapter(_Plain()), 'ExternalRetrieverAdapter')])
+    def test_other_tenant_warns_once_that_the_instance_must_scope_itself(self, make, name):
+        messages = _warned([make()], tenant_id='acme', versioning=True)
+        assert len(messages) == 1
+        assert messages[0].startswith(f'Retriever instance {name}')
+        assert "not tenant-scoped by the toolkit; it must scope itself to tenant 'acme'" in messages[0]
+        assert 'filter_config' not in messages[0]
+
+    def test_other_tenant_warning_shares_one_message_with_weight(self):
+        messages = _warned([WeightedTraversalBasedRetriever(retriever=_Plain(), weight=2.0)], tenant_id='acme')
+        assert len(messages) == 1
+        assert 'must scope itself' in messages[0] and 'weight 2.0 is ignored' in messages[0]
+
+    def test_other_tenant_warning_never_raises_and_keeps_the_instance(self):
+        adapter = ExternalRetrieverAdapter(_Plain())
+        engine, caught = _build([adapter], tenant_id='acme')
+        assert len(caught) == 1 and engine is not None
 
     def test_weight_warns_with_the_non_traversal_ending(self):
         messages = _warned([WeightedTraversalBasedRetriever(retriever=_Plain(), weight=2.0)])

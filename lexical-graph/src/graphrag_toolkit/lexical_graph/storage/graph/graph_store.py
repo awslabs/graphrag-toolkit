@@ -426,7 +426,7 @@ class GraphStore(BaseModel):
 
             attempt_number = 0
             for attempt in Retrying(
-                retry=retry_if_not_exception_type(exception_types=self.unretriable_exception_types()),
+                retry=retry_if_not_exception_type(exception_types=(NotImplementedError,) + tuple(self.unretriable_exception_types())),
                 stop=stop_after_attempt(max_attempts), 
                 wait=wait_random(min=0, max=max_wait),
                 before_sleep=on_retry_query(logger, logging.WARNING, log_entry_parameters), 
@@ -446,7 +446,7 @@ class GraphStore(BaseModel):
                         raise ValueError(f'Invalid query type. Expected string or Query Tree but received {type(query).__name__}.')
             
         except Exception as e:
-            raise GraphQueryError(f'{str(e)} [query_ref: {log_entry_parameters.query_ref}, query: {log_entry_parameters.query}, parameters: {log_entry_parameters.parameters}]')
+            raise GraphQueryError(f'{str(e)} [query_ref: {log_entry_parameters.query_ref}, query: {log_entry_parameters.query}, parameters: {log_entry_parameters.parameters}]') from e
     
 
     def _logging_prefix(self, query_id:str, correlation_id:Optional[str]=None):

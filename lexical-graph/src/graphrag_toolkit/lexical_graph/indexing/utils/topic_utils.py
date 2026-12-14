@@ -33,6 +33,15 @@ def format_classification(s):
 def strip_full_stop(s):
     return s[:-1] if s and s.endswith('.') else s
     
+def label_value(line:str) -> str:
+    """Return the text after the first ':' of a 'label: text' line, unchanged.
+
+    Topic and proposition text is kept verbatim: it may itself contain colons
+    (URLs, times, 'key: value' pairs) and underscores (identifiers), so neither
+    is stripped or rewritten here.
+    """
+    return line.split(':', 1)[1].strip()
+
 def remove_parenthetical_content(s):
     return re.sub(r'\(.*\)', '', s).replace('  ', ' ').strip()
 
@@ -77,7 +86,7 @@ def parse_extracted_topics(raw_text:str) -> Tuple[TopicCollection, List[str]]:
             current_statement = None
             current_entities = {}
 
-            topic_str = format_value(''.join(line.split(':')[1:]).strip())
+            topic_str = label_value(line)
             topic_str = strip_full_stop(topic_str)
 
             current_topic = Topic(value=topic_str, facts=[], details=[])
@@ -89,7 +98,7 @@ def parse_extracted_topics(raw_text:str) -> Tuple[TopicCollection, List[str]]:
             if current_statement and (current_statement.details or current_statement.facts):
                 current_topic.statements.append(current_statement)
 
-            statement_str = format_value(''.join(line.split(':')[1:]).strip())
+            statement_str = label_value(line)
             current_statement = Statement(value=statement_str, facts=[], details=[])
 
             current_state = 'relationship-extraction'

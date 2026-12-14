@@ -21,9 +21,10 @@ def validate_id_segment(value:str, name:str) -> None:
 
     Callers join ids onto a prepared directory or a collection prefix, so an id
     holding a separator opens a new segment and a climbing id lands anywhere.
-    Every id-to-path sink, new ones included, has to call this before it joins:
-    nothing upstream guarantees the id, because IdRewriter passes an ``aws:``
-    prefixed id straight through and a caller-supplied id is never rewritten.
+    Every id-to-path sink, new ones included, has to call this before it joins.
+    IdRewriter runs the same check on an ``aws:`` id it keeps, but ids can reach a
+    sink without passing through IdRewriter, such as documents read back from a
+    store.
     """
     if not value or not value.strip():
         raise ValueError(f'{name} must be a non-empty string.')

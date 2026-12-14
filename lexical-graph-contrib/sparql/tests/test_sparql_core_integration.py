@@ -19,6 +19,7 @@ from graphrag_toolkit.lexical_graph.indexing.source_id_width import (
     record_graph_source_id_width,
 )
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search import ChunkBasedSearch
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.entity_network_search import EntityNetworkSearch
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.retrieval.model import EntityContexts, SearchResultCollection
 from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
@@ -66,10 +67,67 @@ def statements(graph_store, **parameters):
 def test_current_builders_and_chunk_search_roundtrip(graph_store):
     build_topic(graph_store)
     retriever = ChunkBasedSearch(graph_store, VectorStore())
-    assert set(retriever.chunk_based_graph_search('c1')) == {'s1', 's2'}
+    assert set(retriever.chunk_based_graph_search(['c1'])) == {'s1', 's2'}
     assert InGraphChunkStore(graph_store).get_batch(['c1', 'c2']) == {
         'c1': 'Chunk 1', 'c2': 'Chunk 2',
     }
+
+
+def per_node_statement_ids(graph_store, operation, node_ids, limit):
+    return {
+        node_id: {row['l'] for row in graph_store.execute_query(
+            'unused native query', {'nodeId': node_id, 'statementLimit': limit}, operation=operation,
+        )}
+        for node_id in node_ids
+    }
+
+
+def batched_rows(graph_store, operation, node_ids, limit):
+    return graph_store.execute_query(
+        'unused native query', {'nodeIds': node_ids, 'statementLimit': limit}, operation=operation,
+    )
+
+
+@pytest.mark.parametrize(('single', 'batched', 'node_ids'), [
+    (GraphQueryOperation.SEARCH_BY_CHUNK, GraphQueryOperation.SEARCH_BY_CHUNKS, ['c1', 'c2']),
+    (GraphQueryOperation.SEARCH_BY_TOPIC, GraphQueryOperation.SEARCH_BY_TOPICS, ['t1']),
+])
+def test_batched_search_matches_one_query_per_node(graph_store, single, batched, node_ids):
+    """Below the limit, the batched search must return each node's statements from the per-node search."""
+    build_topic(graph_store)
+    rows = batched_rows(graph_store, batched, node_ids, 10)
+    by_node = {node_id: {row['l'] for row in rows if row['nodeId'] == node_id} for node_id in node_ids}
+    assert by_node == per_node_statement_ids(graph_store, single, node_ids, 10)
+
+
+def test_batched_search_limits_statements_per_node(graph_store):
+    build_topic(graph_store)
+    rows = batched_rows(graph_store, GraphQueryOperation.SEARCH_BY_CHUNKS, ['c1', 'c2'], 1)
+    assert sorted(row['nodeId'] for row in rows) == ['c1', 'c2']
+
+
+def topic_network_search(store):
+    retriever = EntityNetworkSearch(store, VectorStore())
+    retriever.index_name = 'topic'
+    return retriever._graph_search
+
+
+@pytest.mark.parametrize(('retriever', 'node_ids'), [
+    (lambda store: ChunkBasedSearch(store, VectorStore()).chunk_based_graph_search, ['c1', 'c2']),
+    (topic_network_search, ['t1']),
+])
+def test_search_on_a_package_without_batched_search_falls_back_to_one_query_per_node(
+        graph_store, monkeypatch, retriever, node_ids):
+    """A store that predates the batched operations must still return the statements, one query per node."""
+    from graphrag_toolkit_contrib.lexical_graph.storage.graph.sparql import sparql_graph_store
+    build_topic(graph_store)
+    expected = retriever(graph_store)(node_ids)
+    older_operations = sparql_graph_store.QUERY_OPERATIONS - {
+        GraphQueryOperation.SEARCH_BY_CHUNKS, GraphQueryOperation.SEARCH_BY_TOPICS,
+    }
+    monkeypatch.setattr(sparql_graph_store, 'QUERY_OPERATIONS', older_operations)
+    assert expected
+    assert sorted(retriever(graph_store)(node_ids)) == sorted(expected)
 
 
 @pytest.mark.parametrize('batch_enabled', [False, True])

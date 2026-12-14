@@ -40,6 +40,8 @@ class GraphQueryOperation(str, Enum):
     GET_TOPIC = 'get_topic'
     SEARCH_BY_CHUNK = 'search_by_chunk'
     SEARCH_BY_TOPIC = 'search_by_topic'
+    SEARCH_BY_CHUNKS = 'search_by_chunks'
+    SEARCH_BY_TOPICS = 'search_by_topics'
     FIND_ENTITIES_BY_KEYWORD = 'find_entities_by_keyword'
     FIND_ENTITIES_BY_CHUNKS = 'find_entities_by_chunks'
     FIND_ENTITIES_BY_TOPICS = 'find_entities_by_topics'

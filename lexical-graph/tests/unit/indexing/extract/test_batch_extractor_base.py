@@ -583,7 +583,7 @@ class TestBatchesRunConcurrently:
             return list(self._extractor(tmp_path, manifest_store)._process_nodes(self._nodes(num_batches))), create
 
     @staticmethod
-    def _echo_inputs(output_dir, input_filename, llm):
+    def _echo_inputs(output_dir, input_filename, llm, **kwargs):
         with open(os.path.join(os.path.dirname(output_dir), 'inputs', input_filename)) as f:
             return [(json.loads(line)['recordId'], 'extracted') for line in f]
 
@@ -617,7 +617,7 @@ class TestBatchesRunConcurrently:
             patch(f'{MODULE}.GraphRAGConfig', Mock(bedrock=bedrock_client)),
             patch(f'{MODULE}.create_and_run_batch_job') as submit,
             patch(f'{MODULE}.download_output_files', side_effect=lambda *args: both_downloading.wait()),
-            patch(f'{MODULE}.process_batch_output_sync', side_effect=lambda output_dir, name, llm: outputs[name]),
+            patch(f'{MODULE}.process_batch_output_sync', side_effect=lambda output_dir, name, llm, **kwargs: outputs[name]),
         ):
             extracted = list(self._extractor(tmp_path, store)._process_nodes(nodes))
 
@@ -743,3 +743,72 @@ class TestBatchesRunConcurrently:
         logged = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
         assert any('job 0 failed' in m for m in logged)
         assert any('job 1 failed' in m for m in logged)
+
+
+class TestARecordTheJobFailedIsRedoneOnDemand:
+    """
+    The extractor's on-demand path must redo a record the batch job failed,
+    building the prompt from the node and not from the record's modelInput.
+    """
+
+    @staticmethod
+    def _on_demand(nodes):
+        return [{n.node_id: f'on demand {n.text}'} for n in nodes]
+
+    @staticmethod
+    def _write_output(s3_client, bucket, output_path, input_filename, output_dir):
+        """The output Bedrock writes when c1 fails: the record echoes a Llama modelInput."""
+        model_input = {'prompt': '<|begin_of_text|>...', 'max_gen_len': 100, 'temperature': 0.0}
+        with open(os.path.join(output_dir, f'{input_filename}.out'), 'w') as f:
+            for node in _nodes():
+                record = {'recordId': node.node_id, 'modelInput': model_input}
+                if node.node_id == 'c1':
+                    record['error'] = {'errorCode': 503, 'errorMessage': 'unavailable', 'retryable': True, 'expired': False}
+                else:
+                    record['modelOutput'] = {'generation': f'batch {node.node_id}'}
+                f.write(json.dumps(record) + '\n')
+
+    def _process_single_batch(self, tmp_path, manifest_store=None, bedrock_client=None, on_demand=None):
+        extractor = _extractor(manifest_store, tmp_path)
+        extractor.llm.llm.model = 'us.meta.llama3-3-70b-instruct-v1:0'
+        with (
+            patch(f'{MODULE}.create_and_run_batch_job'),
+            patch(f'{MODULE}.download_output_files', side_effect=self._write_output),
+            patch.object(_Extractor, '_run_non_batch_extractor', side_effect=on_demand or self._on_demand),
+        ):
+            return sorted(extractor._process_single_batch(0, _nodes(), Mock(), bedrock_client or Mock()))
+
+    def test_a_fresh_job_redoes_the_failed_record_from_its_node(self, tmp_path):
+        """The failed record must be redone from its node's text."""
+        results = self._process_single_batch(tmp_path)
+
+        assert results == [('c0', 'batch c0'), ('c1', 'on demand text 1'), ('c2', 'batch c2')]
+
+    def test_a_recovered_job_redoes_the_failed_record_from_its_node(self, tmp_path):
+        """A restart reading an earlier job's output must redo its failed record from the node."""
+        store = _store(record=_record(SUBMITTED))
+        bedrock_client = Mock()
+        bedrock_client.get_model_invocation_job.return_value = {'status': 'Completed'}
+
+        results = self._process_single_batch(tmp_path, store, bedrock_client)
+
+        assert results == [('c0', 'batch c0'), ('c1', 'on demand text 1'), ('c2', 'batch c2')]
+        assert [r.state for r in store.written] == [COMPLETE]
+
+    def test_an_on_demand_failure_leaves_the_record_empty(self, tmp_path):
+        """A failed on-demand retry must leave that record as None and keep the batch."""
+        results = self._process_single_batch(tmp_path, on_demand=RuntimeError('throttled'))
+
+        assert results == [('c0', 'batch c0'), ('c1', None), ('c2', 'batch c2')]
+
+    @pytest.mark.parametrize('extraction', [{'topics': []}, []], ids=['no topics', 'no propositions'])
+    def test_an_empty_on_demand_extraction_counts_as_a_failure(self, tmp_path, caplog, extraction):
+        """An on-demand retry that extracts nothing must leave the record as None and log an error naming it."""
+        def on_demand(nodes):
+            return [{n.node_id: extraction} for n in nodes]
+
+        with caplog.at_level(logging.ERROR):
+            results = self._process_single_batch(tmp_path, on_demand=on_demand)
+
+        assert results == [('c0', 'batch c0'), ('c1', None), ('c2', 'batch c2')]
+        assert 'Error processing failed record c1: the on-demand extraction returned nothing' in caplog.text

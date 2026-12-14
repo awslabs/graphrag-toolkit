@@ -1,7 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import os
 import subprocess
 import sys
 import warnings
@@ -59,6 +58,6 @@ def test_fresh_import_has_no_circular_import():
         [sys.executable, '-c',
          'from graphrag_toolkit.lexical_graph.retrieval.retrievers import '
          'TraversalBasedBaseRetriever, WeightedTraversalBasedRetriever, TraversalBasedRetrieverType'],
-        capture_output=True, text=True, env=os.environ.copy(),
+        capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr

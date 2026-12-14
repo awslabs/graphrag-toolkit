@@ -13,10 +13,10 @@
     "@astrojs/starlight": "0.43.2",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "astro": "7.4.13",
+    "astro": "7.4.14",
     "react": "^19.2.8",
     "react-dom": "^19.3.1",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   },
   "overrides": {
     "postcss": "^8.5.10",

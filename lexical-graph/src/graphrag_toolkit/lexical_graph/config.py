@@ -203,9 +203,16 @@ class ResilientClient:
         pool is exhausted botocore discards and reopens connections, which
         costs back the concurrency it was given.
 
+        Bedrock retries a throttled call up to 10 attempts in standard mode.
+        Batch extraction creates its jobs in bursts, and botocore's default of
+        5 attempts gives up on a create while the burst is still being throttled.
+
         Returns:
-            Config: A botocore config for S3, or None for other services
+            Config: A botocore config for S3 or Bedrock, or None for other services
         """
+        if self.service_name == 'bedrock':
+            return Config(retries={'mode': 'standard', 'total_max_attempts': 10})
+
         if self.service_name != 's3':
             return None
 

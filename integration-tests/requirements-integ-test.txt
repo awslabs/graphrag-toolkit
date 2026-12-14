@@ -10,4 +10,4 @@ sentence-transformers>=6.3.0
 torch>=2.14.1
 aiobotocore>=3.10.0
 # uvx runs the Amazon Neptune MCP server for the BYOKG graph-query baseline in its own environment.
-uv>=0.8.0
+uv>=0.13.12

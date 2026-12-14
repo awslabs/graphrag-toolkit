@@ -8,10 +8,12 @@ are the same question in both places. These cover the one check both sides call.
 
 import pytest
 
-from llama_index.core.schema import Document
+from llama_index.core.node_parser import NodeParser
+from llama_index.core.schema import Document, NodeRelationship, RelatedNodeInfo, TextNode
 
 from graphrag_toolkit.lexical_graph.indexing.extract.id_rewriter import IdRewriter
 from graphrag_toolkit.lexical_graph.indexing.id_generator import IdGenerator
+from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument
 from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
 
 
@@ -79,13 +81,51 @@ class TestIdsAUserSupplies:
     def test_a_user_id_is_rewritten_before_it_is_validated(self, rewrite, user_id):
         validate_id_segment(rewrite(user_id), 'source_id')
 
-    def test_an_id_already_claiming_the_aws_prefix_is_kept_and_rejected(self, rewrite):
-        # Generated ids are hex, so this is an id built by hand.
-        document_id = rewrite('aws:annual report 2024')
-
-        assert document_id == 'aws:annual report 2024'
+    @pytest.mark.parametrize('hand_built_id', [
+        'aws:annual report 2024',
+        'aws:../../etc/x',
+        'aws:docs/handbook',
+    ])
+    def test_an_unsafe_id_claiming_the_aws_prefix_is_rejected_by_the_rewriter(self, rewrite, hand_built_id):
         with pytest.raises(ValueError, match='invalid characters'):
-            validate_id_segment(document_id, 'source_id')
+            rewrite(hand_built_id)
+
+    def test_a_safe_id_claiming_the_aws_prefix_is_kept(self, rewrite):
+        assert rewrite('aws:docs:handbook:2024') == 'aws:docs:handbook:2024'
+
+    def test_a_generated_id_survives_a_second_pass(self, rewrite):
+        generated = rewrite('annual report 2024')
+
+        assert rewrite(generated) == generated
+
+    def test_an_unsafe_aws_chunk_id_from_the_inner_parser_is_rejected(self):
+        """A chunk the inner parser returns with an unsafe aws: id must be rejected."""
+        class OneChunk(NodeParser):
+            def _parse_nodes(self, nodes, show_progress=False, **kwargs):
+                return [TextNode(text='chunk', id_='aws:chunk/1')]
+
+        rewriter = IdRewriter(id_generator=IdGenerator(), inner=OneChunk())
+
+        with pytest.raises(ValueError, match='invalid characters'):
+            rewriter([Document(text='some text')])
+
+    def test_a_source_document_with_an_unsafe_aws_ref_node_id_is_rejected(self):
+        """A source document whose ref node has an unsafe aws: id must be rejected."""
+        rewriter = IdRewriter(id_generator=IdGenerator())
+        source_document = SourceDocument(refNode=Document(text='some text', id_='aws:../../x'))
+
+        with pytest.raises(ValueError, match='invalid characters'):
+            rewriter.handle_source_docs([source_document])
+
+    @pytest.mark.parametrize('chunk_id', ['user-chunk', 'aws:ok:1'])
+    def test_an_unsafe_aws_source_id_on_a_chunk_is_rejected(self, chunk_id):
+        """A chunk whose source relationship holds an unsafe aws: id must be rejected."""
+        chunk = TextNode(text='chunk', id_=chunk_id)
+        chunk.relationships[NodeRelationship.SOURCE] = RelatedNodeInfo(node_id='aws:../../x')
+        rewriter = IdRewriter(id_generator=IdGenerator())
+
+        with pytest.raises(ValueError, match='invalid characters'):
+            rewriter.handle_source_docs([SourceDocument(nodes=[chunk])])
 
 
 class TestIdsThatAreNotIds:

@@ -1,13 +1,14 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import ipaddress
 import logging
 import time
 import uuid
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
-from llama_index.core.bridge.pydantic import Field, PrivateAttr, SecretStr
+from llama_index.core.bridge.pydantic import Field, PrivateAttr, SecretStr, field_serializer
 
 from graphrag_toolkit.lexical_graph.storage.graph import (
     GraphQueryOperation,
@@ -35,6 +36,61 @@ from graphrag_toolkit_contrib.lexical_graph.storage.graph.sparql.sparql_updates 
 )
 
 logger = logging.getLogger(__name__)
+
+_MASKED = '**********'
+_NON_CREDENTIAL_HEADERS = frozenset({
+    'accept', 'accept-charset', 'accept-encoding', 'accept-language',
+    'cache-control', 'content-type', 'user-agent',
+})
+
+
+def has_authorization_header(headers: Dict[str, str]) -> bool:
+    return any(name.lower() == 'authorization' for name in headers)
+
+
+def _url_has_credentials(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(url)
+    return parsed.username is not None or parsed.password is not None
+
+
+def _is_sensitive_header(name: str) -> bool:
+    return name.lower() not in _NON_CREDENTIAL_HEADERS
+
+
+def _mask_sensitive_headers(headers: Dict[str, str]) -> Dict[str, str]:
+    return {name: _MASKED if _is_sensitive_header(name) else value for name, value in headers.items()}
+
+
+def _mask_url_credentials(url: Optional[str]) -> Optional[str]:
+    parsed = urlparse(url or '')
+    if '@' not in parsed.netloc:
+        return url
+    hostport = parsed.netloc.rpartition('@')[2]
+    userinfo = _MASKED if parsed.password is None else f'{parsed.username}:{_MASKED}'
+    return urlunparse(parsed._replace(netloc=f'{userinfo}@{hostport}'))
+
+
+_FIELD_MASKS = {
+    'headers': _mask_sensitive_headers,
+    'query_endpoint': _mask_url_credentials,
+    'update_endpoint': _mask_url_credentials,
+}
+
+
+def _plain_http_remote_host(endpoint: Optional[str]) -> Optional[str]:
+    """Return the host of an ``http`` endpoint that is not loopback, else ``None``."""
+    if not endpoint:
+        return None
+    parsed = urlparse(endpoint)
+    host = parsed.hostname
+    if parsed.scheme != 'http' or not host or host == 'localhost':
+        return None
+    try:
+        return None if ipaddress.ip_address(host).is_loopback else host
+    except ValueError:
+        return host
 
 
 class SPARQLDatabaseClient(GraphStore):
@@ -83,11 +139,11 @@ class SPARQLDatabaseClient(GraphStore):
             if parsed.scheme != 'https' or not parsed.hostname:
                 raise ValueError('Amazon Neptune IAM authentication requires an HTTPS endpoint')
             if (self.username is not None or self.password is not None
-                    or parsed.username is not None or parsed.password is not None):
+                    or _url_has_credentials(self.query_endpoint)):
                 raise ValueError(
                     'Amazon Neptune IAM authentication cannot be combined with Basic authentication'
                 )
-            if any(name.lower() == 'authorization' for name in self.headers):
+            if has_authorization_header(self.headers):
                 raise ValueError(
                     'Amazon Neptune IAM authentication cannot be combined with an Authorization header'
                 )
@@ -95,6 +151,40 @@ class SPARQLDatabaseClient(GraphStore):
                 raise ValueError(
                     'Amazon Neptune IAM uses one SPARQL endpoint for queries and updates'
                 )
+
+        endpoints = (self.query_endpoint, self.update_endpoint)
+        masked = [name for name, value in self.headers.items() if value == _MASKED]
+        masked += [field for field, endpoint in zip(('query_endpoint', 'update_endpoint'), endpoints)
+                   if _MASKED in (urlparse(endpoint or '').username, urlparse(endpoint or '').password)]
+        if self.password is not None and self.password.get_secret_value() == _MASKED:
+            masked.append('password')
+        if masked:
+            raise ValueError(
+                f'{", ".join(masked)} holds the placeholder from a masked dump; '
+                'the real value must be supplied again'
+            )
+
+        has_credentials = (
+            self.username is not None
+            or self.password is not None
+            or any(_is_sensitive_header(name) for name in self.headers)
+            or any(_url_has_credentials(endpoint) for endpoint in endpoints)
+        )
+        hosts = {_plain_http_remote_host(endpoint) for endpoint in endpoints} - {None}
+        if has_credentials and hosts:
+            logger.warning(
+                'Credentials or custom headers will be sent over plain HTTP; use an HTTPS endpoint '
+                '[hosts: %s]',
+                ', '.join(sorted(hosts)),
+            )
+
+    @field_serializer(*_FIELD_MASKS)
+    def _serialize_masked(self, value, info):
+        return _FIELD_MASKS[info.field_name](value)
+
+    def __repr_args__(self):
+        for name, value in super().__repr_args__():
+            yield name, _FIELD_MASKS[name](value) if name in _FIELD_MASKS else value
 
     def __getstate__(self):
         self._client = None

@@ -652,7 +652,7 @@ class TestRetrievalWiring:
         assert '/embeddings/' in seen['cache_dir'] and seen['cache_dir'].endswith('-cohere.embed-english-v3')
         assert report['provenance']['retrieval'] == {
             'text_retrieval': True, 'embedding_linking': False, 'keep_verbatim_names': False,
-            'split_entity_lines': False, 'text_topk': 10,
+            'split_entity_lines': False, 'text_lexical': False, 'text_topk': 10,
             'embed_model': 'cohere.embed-english-v3', 'embedding_dim': 1024}
 
     def test_no_cache_and_no_hook_when_off(self, tmp_path, parts_spy):
@@ -1519,6 +1519,34 @@ class TestTraversalSteps:
         with pytest.raises(ValueError, match='traversal_steps'):
             runner.main(['--dataset', 'cwq', '--data-dir', str(tmp_path), '--traversal-steps', '0'])
 
+
+class TestTextLexical:
+    def test_needs_text_retrieval(self):
+        with pytest.raises(ValueError, match='needs text_retrieval'):
+            runner.RetrievalConfig(text_lexical=True)
+
+    def test_env_cli_and_fingerprint(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('BYOKG_TEXT_RETRIEVAL', 'true')
+        monkeypatch.setenv('BYOKG_TEXT_LEXICAL', 'true')
+        assert runner.retrieval_from_env().text_lexical
+        ran = []
+        monkeypatch.setattr(runner, 'run_benchmark', lambda *a, **k: ran.append(k))
+        runner.main(['--dataset', 'cwq', '--data-dir', str(tmp_path), '--text-retrieval', '--text-lexical'])
+        assert ran[0]['retrieval'].text_lexical
+        prov = runner.provenance(runner.CountingGenerator(FakeGenerator()), data_sha256={})
+        model = 'cohere.embed-english-v3'
+        keys = {runner.run_key(['q1'], True, 2, {**prov, 'retrieval': runner.retrieval_provenance(
+            runner.RetrievalConfig(text_retrieval=True, text_lexical=lexical, embed_model=model), 1024)})
+            for lexical in (False, True)}
+        assert len(keys) == 2
+
+    def test_parts_build_the_lexical_index(self, monkeypatch, tmp_path):
+        pytest.importorskip('graphrag_toolkit.byokg_rag')
+        from graphrag_toolkit.byokg_rag import config as byokg_config
+        monkeypatch.setattr(byokg_config.ByoKGConfig, 'to_embedding', lambda **kw: TestBuildWithLinkingOptions.Emb())
+        parts = runner.build_retrieval_parts(GRAPH, runner.RetrievalConfig(
+            text_retrieval=True, text_lexical=True, embed_model='cohere.embed-english-v3'), None, str(tmp_path))
+        assert parts.text_triplet_retriever._lexical is not None
 
 
 # --- the LLM + graph-query baseline -----------------------------------------------

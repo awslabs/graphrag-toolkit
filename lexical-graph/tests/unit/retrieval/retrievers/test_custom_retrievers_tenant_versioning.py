@@ -6,6 +6,7 @@ LexicalGraphQueryEngine.for_traversal_based_search: tenant stores and ids, filte
 propagation, version filtering of a custom retriever's results, and built-in and custom
 retrievers side by side (unit only, no AWS)."""
 
+import gc
 from typing import List
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +32,7 @@ from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store impor
 from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import DummyVectorIndex
 from graphrag_toolkit.lexical_graph.storage.vector.multi_tenant_vector_store import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.storage.vector.read_only_vector_store import ReadOnlyVectorStore
+from graphrag_toolkit.lexical_graph.storage.vector import vector_store as vector_store_module
 from graphrag_toolkit.lexical_graph.storage.vector.vector_store import VectorStore
 from graphrag_toolkit.lexical_graph.versioning import (
     TIMESTAMP_UPPER_BOUND,
@@ -115,7 +117,11 @@ def _offline():
     # Patch only the AWS-backed parts around the engine: LLM, embeddings, chunk store, keyword/entity lookup
     _Custom.instances, _Custom.results, _Spy.instances = [], [_result('only')], []
     _CustomB.instances = []
+    # The LLM and embedding model are set so the engine never builds a Bedrock client,
+    # which needs an AWS region (CI has none)
     with patch(f'{_ENGINE_MODULE}.LLMCache', autospec=True), \
+         patch.object(GraphRAGConfig, '_response_llm', MagicMock()), \
+         patch.object(GraphRAGConfig, '_embed_model', MagicMock()), \
          patch(f'{_ENGINE_MODULE}.to_embedded_query', side_effect=lambda q, _model: q), \
          patch(f'{_ENGINE_MODULE}.CompositeTraversalBasedRetriever', _Spy), \
          patch(f'{_BASE_MODULE}.ChunkStoreFactory'), \
@@ -236,6 +242,36 @@ class TestTenantStores:
             _run(_engine(tenant_id=tenant, vector_store=shared))
         clients = [b.vector_store.get_index('chunk').client for b in _Custom.instances]
         assert len(clients) == 5
+        assert all(c is clients[0] for c in clients)
+        assert len(index.created) == 1
+
+    def test_tenant_copies_are_released_when_their_engines_are(self, monkeypatch):
+        monkeypatch.setattr(vector_store_module, '_RECENT_DERIVED_INDEXES', 0)  # weak sharing only
+        index = _CountingIndex(index_name='chunk', created=[])
+        shared = VectorStore(indexes={'chunk': index})
+        engines = [_engine(tenant_id=t, vector_store=shared) for t in ('t1', 't2')]
+        for engine in engines:
+            _run(engine)
+        for built in _Custom.instances:
+            built.vector_store.get_index('chunk').client
+        assert len(shared._derived_indexes) == 4  # tenant copy and read-only copy, for two tenants
+        del engines, engine, built
+        _Custom.instances.clear()
+        _Spy.instances.clear()
+        gc.collect()
+        assert len(shared._derived_indexes) == 0
+
+    @pytest.mark.parametrize('tenant', [None, 't1'])
+    def test_engines_built_one_after_another_share_one_client_and_one_create(self, tenant):
+        index = _CountingIndex(index_name='chunk', created=[])
+        shared = VectorStore(indexes={'chunk': index})
+        clients = []
+        for _ in range(5):
+            _run(_engine(tenant_id=tenant, vector_store=shared))
+            clients.append(_Custom.instances[-1].vector_store.get_index('chunk').client)
+            _Custom.instances.clear()
+            _Spy.instances.clear()
+            gc.collect()
         assert all(c is clients[0] for c in clients)
         assert len(index.created) == 1
 
