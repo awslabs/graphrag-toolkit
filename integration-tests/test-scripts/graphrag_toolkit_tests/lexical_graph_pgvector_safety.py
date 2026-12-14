@@ -18,14 +18,18 @@ Requires a Postgres-backed VECTOR_STORE (postgres:// or postgresql://), i.e. a
 import os
 import json
 import unittest
+import uuid
 from typing import Dict, Any
 
 import numpy as np
 
 import graphrag_toolkit.lexical_graph.storage.vector.pg_vector_indexes as pvi
+from graphrag_toolkit.lexical_graph import TenantId
 from graphrag_toolkit.lexical_graph.storage import VectorStoreFactory
+from graphrag_toolkit.lexical_graph.storage.vector.multi_tenant_vector_store import MultiTenantVectorStore
+from graphrag_toolkit.lexical_graph.storage.vector.read_only_vector_store import ReadOnlyVectorStore
 from graphrag_toolkit.lexical_graph.metadata import FilterConfig
-from llama_index.core.schema import QueryBundle
+from llama_index.core.schema import QueryBundle, TextNode
 from llama_index.core.vector_stores.types import (
     FilterCondition, FilterOperator, MetadataFilter, MetadataFilters,
 )
@@ -275,3 +279,76 @@ class LexicalGraphPGVectorEmptyOrFilter(LexicalGraphPGVectorInjectionSafety):
                 self.assertEqual(sorted(categories['empty_and']), ['science', 'tech'])
 
         handler.run_assertions(PGVectorEmptyOrAssertions)
+
+
+class LexicalGraphPGVectorTenantIsolation(LexicalGraphPGVectorInjectionSafety):
+    """Write as two tenants over one shared PGVector store and confirm each tenant
+    reads back only its own rows, through the same wrapper chain an engine builds.
+    """
+
+    @property
+    def description(self):
+        return 'Two tenants over one shared PGVector store never see each other\'s rows'
+
+    def _drop_tenant_table(self, index):
+        dbconn = index._get_connection()
+        cur = dbconn.cursor()
+        try:
+            cur.execute(f'DROP TABLE IF EXISTS {index.schema_name}.{index.underlying_index_name()};')  # nosec B608 - internal identifiers, not user input
+        finally:
+            cur.close()
+            dbconn.close()
+
+    def _run_test(self, handler: IntegrationTestHandler, params: Dict[str, Any]):
+
+        if not self._is_pgvector():
+            handler.skip()
+            return
+
+        run = uuid.uuid4().hex[:8]
+        tenant_a, tenant_b = f'isoa{run}', f'isob{run}'
+        node_a = TextNode(id_=f'{tenant_a}-1', text=f'text of {tenant_a}', metadata={'marker': f'{tenant_a}-1'})
+        node_b = TextNode(id_=f'{tenant_b}-1', text=f'text of {tenant_b}', metadata={'marker': f'{tenant_b}-1'})
+        query = QueryBundle(query_str='anything')
+
+        with VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store:
+
+            def writer(tenant):
+                return MultiTenantVectorStore.wrap(vector_store, TenantId(value=tenant)).get_index('chunk')
+
+            def reader(tenant):
+                return ReadOnlyVectorStore.wrap(
+                    MultiTenantVectorStore.wrap(vector_store, TenantId(value=tenant))
+                ).get_index('chunk')
+
+            writer_a, writer_b = writer(tenant_a), writer(tenant_b)
+            try:
+                writer_a.add_embeddings([node_a])
+                writer_b.add_embeddings([node_b])
+
+                seen_by_a = {r['marker'] for r in reader(tenant_a).top_k(query, top_k=10)}
+                seen_by_b = {r['marker'] for r in reader(tenant_b).top_k(query, top_k=10)}
+                rows_a = reader(tenant_a).get_embeddings([node_a.id_, node_b.id_])
+                rows_b = reader(tenant_b).get_embeddings([node_a.id_, node_b.id_])
+                ids_a = [r['id'] for r in rows_a]
+                ids_b = [r['id'] for r in rows_b]
+            finally:
+                self._drop_tenant_table(writer_a)
+                self._drop_tenant_table(writer_b)
+
+        handler.add_output('seen_by_a', sorted(seen_by_a))
+        handler.add_output('seen_by_b', sorted(seen_by_b))
+        handler.add_output('ids_a', ids_a)
+        handler.add_output('ids_b', ids_b)
+
+        class PGVectorTenantIsolationAssertions(unittest.TestCase):
+
+            def test_each_tenant_searches_only_its_own_rows(self):
+                self.assertEqual(seen_by_a, {node_a.id_})
+                self.assertEqual(seen_by_b, {node_b.id_})
+
+            def test_each_tenant_fetches_only_its_own_rows_by_id(self):
+                self.assertEqual(ids_a, [node_a.id_])
+                self.assertEqual(ids_b, [node_b.id_])
+
+        handler.run_assertions(PGVectorTenantIsolationAssertions)
