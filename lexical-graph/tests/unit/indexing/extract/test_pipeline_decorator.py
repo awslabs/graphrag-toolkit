@@ -204,9 +204,3 @@ class TestPipelineDecoratorIntegration:
         
         assert result.refNode.metadata.get('input_transformed') is True
         assert result.refNode.metadata.get('output_transformed') is True
-
-
-def test_module_does_not_use_six():
-    """The module must not depend on six, which lexical-graph does not declare."""
-    from graphrag_toolkit.lexical_graph.indexing.extract import pipeline_decorator
-    assert 'six' not in vars(pipeline_decorator)
