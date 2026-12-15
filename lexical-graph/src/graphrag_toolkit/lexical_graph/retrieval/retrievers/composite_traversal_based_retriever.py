@@ -264,7 +264,8 @@ class CompositeTraversalBasedRetriever(TraversalBasedBaseRetriever):
             )
             # executor.map keeps input order, so batch i belongs to retrievers[i]
             search_results = [
-                validate_search_result_node(scored_node.node, _retriever_name(retriever), index, require_source_object=True)
+                # an item that is not a NodeWithScore is validated as the node itself, so the error names its type
+                validate_search_result_node(getattr(scored_node, 'node', scored_node), _retriever_name(retriever), index, require_source_object=True)
                 for retriever, batch in zip(retrievers, scored_node_batches)
                 for index, scored_node in enumerate(batch)
             ]
