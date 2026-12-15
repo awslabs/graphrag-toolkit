@@ -96,3 +96,22 @@ class TestQueryModeRetriever:
         assert passed['ec_keyword_provider'] == 'passthru'
         # max_search_results / len(keywords) + 1
         assert passed['max_search_results'] == 5
+
+    def test_complex_query_with_no_cap_passes_none_to_each_retriever(self):
+        inner = MagicMock()
+        inner.retrieve.return_value = []
+        retriever_fn = MagicMock(return_value=inner)
+
+        with patch.object(mod, 'QueryModeProvider') as qmp_cls, \
+             patch.object(mod, 'KeywordProvider') as kp_cls:
+            qmp_cls.return_value.get_query_mode.return_value = QueryMode.COMPLEX
+            kp_cls.return_value.get_keywords.return_value = ['k1', 'k2']
+
+            qmr = QueryModeRetriever(
+                retriever_fn=retriever_fn, enable_multipart_queries=True,
+                no_cache=True, max_search_results=None,
+            )
+            qmr._retrieve(QueryBundle('q'))
+
+        assert inner.retrieve.call_count == 2
+        assert retriever_fn.call_args.kwargs['max_search_results'] is None

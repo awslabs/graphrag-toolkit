@@ -8,6 +8,7 @@ import math
 from unittest.mock import MagicMock, patch
 
 import pytest
+from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from llama_index.core.vector_stores.types import MetadataFilter
 
@@ -15,7 +16,9 @@ from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.retrieval.model import (
     EntityContexts,
     SearchResult,
+    SearchResultCollection,
     Source,
+    Statement,
     Topic,
     Versioning,
 )
@@ -26,6 +29,7 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.composite_traversal_bas
     CompositeTraversalBasedRetriever,
     WeightedTraversalBasedRetriever,
 )
+from graphrag_toolkit.lexical_graph.retrieval.retrievers.external_retriever_adapter import ExternalRetrieverAdapter
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever import (
     TraversalBasedBaseRetriever,
 )
@@ -91,6 +95,33 @@ class _TwoSources(_Recorder):
         return [_node('keep', {'k': 'keep'}), _node('drop', {'k': 'drop'})]
 
 
+def _statement_result(source_id):
+    return SearchResult(
+        source=Source(sourceId=source_id, metadata={}, versioning=Versioning()),
+        topics=[Topic(topic='t', topicId='t1',
+                      statements=[Statement(statementId='s', statement='x', chunkId='c', score=1.0)])],
+        score=1.0)
+
+
+class _SixResults(_Recorder):
+    """Runs the real retrieve (processors included) over six results."""
+    instances = []
+
+    def _init(self, query_bundle):
+        pass
+
+    def do_graph_search(self, query_bundle, start_node_ids):
+        name = type(self).__name__
+        return SearchResultCollection(results=[_statement_result(f'{name}{i}') for i in range(6)],
+                                      entity_contexts=self.entity_contexts)
+
+    _retrieve = TraversalBasedBaseRetriever._retrieve
+
+
+class _ZeroWeighted(_SixResults):
+    instances = []
+
+
 @pytest.fixture(autouse=True)
 def _offline():
     # Default QueryDecomposition and ChunkStoreFactory read GraphRAGConfig (needs AWS); stub both
@@ -100,6 +131,8 @@ def _offline():
         _Custom.instances.clear()
         _BuiltInLike.instances.clear()
         _TwoSources.instances.clear()
+        _SixResults.instances.clear()
+        _ZeroWeighted.instances.clear()
         yield
 
 
@@ -113,9 +146,8 @@ def _composite(retrievers, filter_config=None, **kwargs):
         retrievers=retrievers,
         filter_config=filter_config,
         entity_contexts=entity_contexts,
-        max_search_results=_MAX_RESULTS,
         num_workers=2,
-        **kwargs
+        **{'max_search_results': _MAX_RESULTS, **kwargs}
     )
     return composite, graph_store, vector_store, filter_config, entity_contexts
 
@@ -131,6 +163,73 @@ class TestWeights:
         assert _Custom.instances[0].args.max_search_results == math.ceil(_MAX_RESULTS * 2.0)
         assert _BuiltInLike.instances[0].args.max_search_results == math.ceil(_MAX_RESULTS * 0.5)
         assert len(result.results) == 2  # both sub-retrievers' results merged
+
+
+class _PlainRetriever(BaseRetriever):
+    def _retrieve(self, query_bundle):
+        return []
+
+
+class TestWeightValidation:
+    @pytest.mark.parametrize('bad', [-1, -0.5, float('nan'), float('inf'), float('-inf'), '1', True, False, None])
+    def test_bad_weight_raises_at_construction(self, bad):
+        with pytest.raises(ValueError):
+            WeightedTraversalBasedRetriever(retriever=_Custom, weight=bad)
+
+    @pytest.mark.parametrize('ok', [0, 0.5, 1, 2.0])
+    def test_valid_weight_is_accepted(self, ok):
+        assert WeightedTraversalBasedRetriever(retriever=_Custom, weight=ok).weight == ok
+
+    def test_error_names_the_retriever_and_value(self):
+        with pytest.raises(ValueError, match=r'_Custom.*str.*abc'):
+            WeightedTraversalBasedRetriever(retriever=_Custom, weight='abc')
+
+    def test_bad_weight_raises_for_an_instance_too(self):
+        with pytest.raises(ValueError, match='_PlainRetriever'):
+            WeightedTraversalBasedRetriever(retriever=_PlainRetriever(), weight=-1)
+
+    def test_zero_weight_returns_no_results_from_that_class(self):
+        # Real retrieve path: each class returns 6 results, the other class has weight 1
+        composite, *_ = _composite([WeightedTraversalBasedRetriever(retriever=_SixResults, weight=1.0),
+                                    WeightedTraversalBasedRetriever(retriever=_ZeroWeighted, weight=0)])
+        result = composite._get_search_results_for_query(QueryBundle('q'))
+        ids = [r.source.sourceId for r in result.results]
+        assert [i for i in ids if i.startswith('_ZeroWeighted')] == []
+        assert len([i for i in ids if i.startswith('_SixResults')]) == 6
+        assert _ZeroWeighted.instances == []  # not even built
+
+    def test_zero_weight_without_a_limit_still_returns_results(self):
+        composite, *_ = _composite([WeightedTraversalBasedRetriever(retriever=_ZeroWeighted, weight=0)],
+                                   max_search_results=None)
+        result = composite._get_search_results_for_query(QueryBundle('q'))
+        assert len(result.results) == 6
+
+
+class TestUnlimitedResults:
+    def test_none_max_search_results_is_passed_on_unchanged(self):
+        composite, *_ = _composite([WeightedTraversalBasedRetriever(retriever=_Custom, weight=0.5)],
+                                   max_search_results=None)
+        composite._get_search_results_for_query(QueryBundle('q'))
+        assert _Custom.instances[0].args.max_search_results is None
+
+
+class TestNonTraversalClass:
+    def test_plain_retriever_class_raises_with_adapter_hint(self):
+        with pytest.raises(TypeError) as exc:
+            WeightedTraversalBasedRetriever(retriever=_PlainRetriever)
+        assert 'ExternalRetrieverAdapter' in str(exc.value)
+        assert '_PlainRetriever' in str(exc.value)
+
+    def test_traversal_subclass_is_fine(self):
+        assert WeightedTraversalBasedRetriever(retriever=_Custom).retriever is _Custom
+
+    def test_plain_retriever_instance_is_fine(self):
+        instance = _PlainRetriever()
+        assert WeightedTraversalBasedRetriever(retriever=instance).retriever is instance
+
+    def test_adapter_instance_is_fine(self):
+        adapter = ExternalRetrieverAdapter(_PlainRetriever())
+        assert WeightedTraversalBasedRetriever(retriever=adapter).retriever is adapter
 
 
 class TestRetrieverKwargs:

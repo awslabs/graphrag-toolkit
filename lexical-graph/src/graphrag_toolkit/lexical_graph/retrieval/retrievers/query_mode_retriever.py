@@ -47,7 +47,9 @@ class QueryModeRetriever(BaseRetriever):
             keywords = keyword_provider.get_keywords(query_bundle)
 
             sub_args = self.args.to_dict()
-            max_search_results = int(sub_args['max_search_results']/len(keywords)) + 1
+            # None means no cap, so there is nothing to divide among the keywords
+            max_search_results = (None if sub_args['max_search_results'] is None
+                                  else int(sub_args['max_search_results']/len(keywords)) + 1)
             sub_args['max_search_results'] = max_search_results
             sub_args['ec_keyword_provider'] = 'passthru'
 
