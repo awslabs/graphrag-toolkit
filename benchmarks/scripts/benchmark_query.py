@@ -126,6 +126,16 @@ def run_benchmark_query(handler: IntegrationTestHandler,
             llm=llm_cache,
         )
 
+        # Resolved before the query loop so a broken custom get_config() fails here,
+        # not after every question has been paid for. Written to the summary below,
+        # so the run is reproducible from the JSON alone.
+        retriever_config = get_retriever_config(
+            retriever_id,
+            response_llm=response_llm,
+            agentic_max_iterations=agentic_max_iterations,
+            byokg_max_iterations=byokg_max_iterations,
+        )
+
         retriever_dir = os.path.join('benchmark-results', dataset, retriever_id)
         os.makedirs(retriever_dir, exist_ok=True)
         responses_path = os.path.join(retriever_dir, 'responses.jsonl')
@@ -220,14 +230,8 @@ def run_benchmark_query(handler: IntegrationTestHandler,
                     'response': response_text[:500]
                 })
 
-        # Compute and write aggregate metrics summary, recording the retriever
-        # hyperparameters used so the run is reproducible from the JSON alone.
-        retriever_config = get_retriever_config(
-            retriever_id,
-            response_llm=response_llm,
-            agentic_max_iterations=agentic_max_iterations,
-            byokg_max_iterations=byokg_max_iterations,
-        )
+        # Compute and write the aggregate metrics summary with the retriever
+        # hyperparameters resolved before the loop.
         metrics_summary = compute_metrics_summary(
             per_query_data, retriever_id, dataset, response_llm, num_empty,
             retriever_config=retriever_config,

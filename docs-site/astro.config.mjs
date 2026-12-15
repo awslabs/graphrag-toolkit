@@ -55,6 +55,7 @@ export default defineConfig({
                 { label: 'Querying', slug: 'lexical-graph/querying' },
                 { label: 'Traversal-Based Search', slug: 'lexical-graph/traversal-based-search' },
                 { label: 'Traversal-Based Search Configuration', slug: 'lexical-graph/traversal-based-search-configuration' },
+                { label: 'Custom Retrievers', slug: 'lexical-graph/custom-retrievers' },
                 { label: 'Semantic-Guided Search', slug: 'lexical-graph/semantic-guided-search' },
               ],
             },
