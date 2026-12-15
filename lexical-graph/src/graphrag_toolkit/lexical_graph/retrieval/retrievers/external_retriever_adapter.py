@@ -33,8 +33,7 @@ class ExternalRetrieverAdapter(BaseRetriever):
     Limits:
     - The toolkit does not scope the wrapped retriever by tenant or version. The caller must do it: an
       engine with a tenant id does not change what the wrapped retriever reads (the engine warns about this when
-      the tenant is not the default one). Adapter results always
-      count as current (default versioning).
+      the tenant is not the default one).
     - All node metadata is copied to the source, with no size cap, and can reach the LLM prompt. With the
       default source formatter every value is printed into the prompt and the longest becomes the source
       label. To control it, pass `source_formatter` (a ProcessorArgs setting) built with `source_info_keys([...])`
@@ -43,8 +42,12 @@ class ExternalRetrieverAdapter(BaseRetriever):
     - An error from `source_id_fn` keeps the user's own exception as `__cause__`, so a traceback can show
       its text. The ValueError message itself holds only the exception type. The ValueError for non-JSON
       metadata is also raised `from` its cause; its message names the keys only.
-    - Versioning: results always count as current (default versioning). `VersioningMode.PREVIOUS` drops them
-      and `VersioningMode.AT_TIMESTAMP` keeps them.
+    - Versioning: every adapter result carries default versioning (valid from -1, valid to the upper bound
+      10000000000000, so it counts as current). The versioning filter keeps it for no versioning and
+      `VersioningMode.CURRENT`. It drops it for `VersioningMode.PREVIOUS`, `BEFORE_TIMESTAMP` and
+      `ON_OR_AFTER_TIMESTAMP`. For `VersioningMode.AT_TIMESTAMP` it keeps it only when `at_timestamp` is
+      set: without `at_timestamp` the timestamp defaults to the upper bound, and the check
+      `valid_to > timestamp` fails, so every adapter result is dropped.
 
     Args:
         retriever (BaseRetriever): The retriever to wrap (an instance, not a class).
