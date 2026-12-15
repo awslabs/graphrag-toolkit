@@ -403,6 +403,19 @@ def test_composite_string_source_raises_the_node_error_with_both_hints(kw):
     assert 'formatting_processors=[]' in msg and 'pass the class instead' in msg
 
 
+@pytest.mark.parametrize('item, got', [
+    ('plain string', 'str'), ({'text': 'x'}, 'dict'), (None, 'NoneType'), (SimpleNamespace(node=None), 'NoneType'),
+])
+def test_composite_item_that_is_not_a_node_with_score_raises_the_node_error(item, got):
+    sub = _sub(BadRetriever, [VALID])
+    sub.retrieve = MagicMock(return_value=[NodeWithScore(node=_node(VALID), score=1.0), item])
+    with pytest.raises(MalformedSearchResultNodeError) as exc:
+        _run(_composite([sub]))
+    assert (exc.value.retriever_name, exc.value.index) == ('BadRetriever', 1)
+    assert "Retriever 'BadRetriever'" in str(exc.value)
+    assert f'node has no text (got {got})' in str(exc.value)
+
+
 # ---- real built-in output (retrieve() of each built-in retriever) ----
 
 BUILT_INS = [ChunkBasedSearch, ChunkBasedSemanticSearch, EntityBasedSearch, EntityContextSearch,

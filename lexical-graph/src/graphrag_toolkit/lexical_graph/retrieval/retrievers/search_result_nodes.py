@@ -87,7 +87,7 @@ def validate_search_result_node(node, retriever_name: str, index: int,
     """
     text = getattr(node, 'text', None)
     if not isinstance(text, str):
-        _raise(retriever_name, index, [f'{WHOLE_NODE}: node has no text'], 1, None, False, hint=True)
+        _raise(retriever_name, index, [f'{WHOLE_NODE}: node has no text (got {type(node).__name__})'], 1, None, False, hint=True)
     try:
         result = SearchResult.model_validate_json(text)
     except ValidationError as e:

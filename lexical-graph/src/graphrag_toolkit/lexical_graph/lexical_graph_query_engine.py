@@ -52,7 +52,7 @@ def _warn_on_unapplied_instance_settings(retrievers, tenant_id, filter_config):
 
     One warning per instance per call; Python shows the same text once per call line per process.
 
-    An instance is used as is. Advice only: never raises, never changes behavior. The store check compares
+    An instance is used as is. Advice only: it never changes behavior. The store check compares
     the tenant of the wrappers only, not the database behind them: a guard rail, not proof of isolation.
     Stores that are not wrapped count as the default tenant, so the check also runs for the default tenant.
 
