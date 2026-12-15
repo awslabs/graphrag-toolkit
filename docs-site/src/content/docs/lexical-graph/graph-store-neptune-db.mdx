@@ -74,4 +74,6 @@ Limitations:
   - Writes run over HTTPS. A query counts as a write if its text contains `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` or `CALL` anywhere, including in names, comments and strings.
   - A read that returns a whole node, relationship or path runs again over HTTPS, because Neptune returns different ids for them over Bolt. Return properties and `id(n)` to keep such reads on Bolt.
   - Query errors such as syntax errors are retried over Bolt, where Neptune reports them as a general database error. Over HTTPS the same error fails on the first attempt.
-  - Bolt reads ignore the `proxies` and `read_timeout` settings. The connection pool size follows `max_pool_connections`.
+  - Bolt reads ignore the `proxies` and `read_timeout` settings. An `endpoint_url` sets the Bolt host and port, with port 443 when the URL has none.
+  - Bolt allows at most `max_pool_connections` reads at once. A read beyond that waits up to 60 seconds for a free connection, then fails.
+  - Bolt checks the server certificate against the operating system's CA store, not certifi or `AWS_CA_BUNDLE`. Behind a proxy that inspects TLS, set `SSL_CERT_FILE` to your CA bundle.
