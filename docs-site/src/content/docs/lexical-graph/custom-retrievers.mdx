@@ -24,7 +24,7 @@ title: Custom Retrievers
 
 | Form | Use it when | What it gets from the toolkit |
 |---|---|---|
-| Class form: a subclass of `TraversalBasedBaseRetriever` | You want to query the graph yourself | Graph and vector stores wrapped for the tenant, the engine's `filter_config` (with versioning), entity contexts, a weight, and `retriever_kwargs` |
+| Class form: a subclass of `TraversalBasedBaseRetriever` | You want to query the graph yourself | Graph and vector stores wrapped for the tenant, the engine's `filter_config` (with versioning), entity contexts, a weight (it scales the `max_search_results` value the class receives), and `retriever_kwargs` |
 | Adapter: `ExternalRetrieverAdapter` | You already have a LlamaIndex retriever (or any `BaseRetriever`) that does not use the graph | The wrapped retriever's nodes turned into search results. Nothing else: no tenant scoping, no versioning |
 | Instance form: a retriever object you built yourself | You need full control of how the retriever is built | Nothing. The object is used as is |
 
@@ -163,7 +163,7 @@ A query with no such label, or with the label written without backticks, is not 
 
 #### Weights and retriever_kwargs
 
-The weight scales `max_search_results` for that retriever. With `weight=0.5` and the default `max_search_results` of 5, your retriever gets 3. If `max_search_results` is `None` (no limit), the weight has nothing to scale, and your retriever gets `None` too.
+The weight scales the `max_search_results` value that your retriever receives. With `weight=0.5` and the default `max_search_results` of 5, your retriever receives 3, in `self.args.max_search_results`. The weight does not cut the results by itself. The composite builds each retriever with no formatting processors, so the `TruncateResults` step never runs for it. A retriever limits its results only if its own code reads `max_search_results`. None of the built-in retrievers do. If `max_search_results` is `None` (no limit), the weight has no effect, and your retriever receives `None`.
 
 A weight must be a number of 0 or more. A negative, `NaN`, infinite, text or `bool` weight raises a `ValueError` when you build the `WeightedTraversalBasedRetriever`. While `max_search_results` is set, a weight of 0 leaves that retriever class out of the search: it is not built and adds no results. If `max_search_results` is `None`, there is no cap to scale, so a weight of 0 has no effect.
 

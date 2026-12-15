@@ -501,7 +501,7 @@ sh build-tests.sh \
 
 ## Benchmark your own retriever
 
-Set `BENCHMARK_RETRIEVER` to `custom:<module>:<attr>` or `custom:<module>.<attr>` and the query and evaluate phases run your retriever in place of a built-in one. With a colon, the module is everything before it; with only dots, the last dot splits module from attribute. Both parts are dotted Python names: no relative imports, no spaces.
+Set `BENCHMARK_RETRIEVER` to `custom:<module>:<attr>` or `custom:<module>.<attr>` and the query phase runs your retriever in place of a built-in one. With a colon, the module is everything before it; with only dots, the last dot splits module from attribute. Both parts are dotted Python names: no relative imports, no spaces.
 
 `<attr>` may be:
 
@@ -511,7 +511,7 @@ Set `BENCHMARK_RETRIEVER` to `custom:<module>:<attr>` or `custom:<module>.<attr>
 | An instance of any `BaseRetriever` | Used as is. A plain retriever must be wrapped in `ExternalRetrieverAdapter(...)` when the module is imported |
 | Anything else (a function, a class that is not a traversal retriever) | `TypeError` |
 
-The engine is built the same way as for the single-retriever ids (`topic_based` and so on), with the same search settings, so your retriever is compared with the built-ins under the same conditions. How to write the retriever, and what an adapter-wrapped one must return, is on the [Custom Retrievers](/graphrag-toolkit/lexical-graph/custom-retrievers/) page.
+The engine is built the same way as for the single-retriever ids (`topic_based` and so on), with the same search settings, so your retriever is compared with the built-ins under the same conditions. How to write the retriever, and what an adapter-wrapped one must return, is on the [Custom Retrievers](https://awslabs.github.io/graphrag-toolkit/lexical-graph/custom-retrievers/) page.
 
 `BENCHMARK_RETRIEVER` is set by whoever runs the benchmark, and the import runs that module's code. Only name modules you trust.
 

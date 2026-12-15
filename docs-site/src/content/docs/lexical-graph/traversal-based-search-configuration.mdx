@@ -157,7 +157,7 @@ query_engine = LexicalGraphQueryEngine.for_traversal_based_search(
 
 ##### Retriever weight
 
-To give a retriever less (or more) room than the others, wrap its class in `WeightedTraversalBasedRetriever` and set a `weight`. The weight scales that retriever's `max_search_results`: it gets `ceil(max_search_results * weight)` search results. The default weight is `1.0`, which leaves `max_search_results` as it is. The weight must be a number of 0 or more. If `max_search_results` is `None` (no limit), the weight has nothing to scale, so a weight of 0 does not limit that retriever. A weight applies to a retriever class only. A retriever instance gets no weight.
+To give a retriever a different `max_search_results` value than the others, wrap its class in `WeightedTraversalBasedRetriever` and set a `weight`. The weight scales the `max_search_results` value that the retriever receives, which is `ceil(max_search_results * weight)`. Whether that limits the results depends on the retriever. A retriever limits its results only if its own code reads `max_search_results`. The built-in retrievers do not, so for them the weight does not change how many results come back. The default weight is `1.0`, which leaves `max_search_results` as it is. The weight must be a number of 0 or more. A weight of 0, with `max_search_results` set, leaves that retriever class out of the search. If `max_search_results` is `None` (no limit), the weight has no effect. A weight applies to a retriever class only. A retriever instance gets no weight.
 
 ```python
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import ChunkBasedSearch, EntityNetworkSearch, WeightedTraversalBasedRetriever
@@ -167,8 +167,8 @@ query_engine = LexicalGraphQueryEngine.for_traversal_based_search(
     vector_store,
     max_search_results=10,
     retrievers=[
-        WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, weight=0.5),  # up to 5 results
-        EntityNetworkSearch                                                       # weight 1.0: up to 10 results
+        WeightedTraversalBasedRetriever(retriever=ChunkBasedSearch, weight=0.5),  # receives max_search_results=5
+        EntityNetworkSearch                                                       # weight 1.0: receives max_search_results=10
     ]
 )
 ```
