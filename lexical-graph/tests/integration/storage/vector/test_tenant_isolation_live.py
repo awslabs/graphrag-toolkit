@@ -103,16 +103,21 @@ def test_tenant_isolation_shared_vector_store_live(schema_name):
     node_a, node_b = _node('ta', run), _node('tb', run)
     query = QueryBundle(query_str='anything')
 
+    # Both tenants write first, so both tables exist before anything is read
     writer('ta').add_embeddings([node_a])
     writer('tb').add_embeddings([node_b])
 
-    from_a = reader('ta').top_k(query, top_k=10)
-    from_b = reader('tb').top_k(query, top_k=10)
+    # Both readers are obtained before either query runs: if the two share one index object, the
+    # second call changes the first, and the queries below then see the wrong tenant's rows
+    reader_a, reader_b = reader('ta'), reader('tb')
+
+    from_a = reader_a.top_k(query, top_k=10)
+    from_b = reader_b.top_k(query, top_k=10)
 
     assert _tags(from_a) == {node_a.id_}
     assert _tags(from_b) == {node_b.id_}
     assert node_a.text not in str(from_b)
-    rows_a = reader('ta').get_embeddings([node_a.id_, node_b.id_])
-    rows_b = reader('tb').get_embeddings([node_a.id_, node_b.id_])
+    rows_a = reader_a.get_embeddings([node_a.id_, node_b.id_])
+    rows_b = reader_b.get_embeddings([node_a.id_, node_b.id_])
     assert [(r['id'], r['value']) for r in rows_a] == [(node_a.id_, node_a.text)]
     assert [(r['id'], r['value']) for r in rows_b] == [(node_b.id_, node_b.text)]

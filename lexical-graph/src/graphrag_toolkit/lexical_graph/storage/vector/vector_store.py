@@ -147,10 +147,11 @@ class VectorStore(BaseModel):
           small LRU (`_RECENT_DERIVED_INDEXES`). That keeps recent tenants warm for callers
           that build an engine per call and drop it (the MCP server): one client and one
           create call per tenant instead of one per call.
-        A copy outside the LRU and without a wrapper is dropped, with its client, when
-        garbage is collected, so the cache does not grow with the number of tenants.
-        The LRU only drops its own reference and never closes a client, because a live
-        engine may still use it; it stays shared through the weak cache until unused.
+        A copy outside the LRU and without a wrapper is dropped when garbage is collected,
+        so the cache does not grow with the number of tenants. The LRU only drops its own
+        reference and never closes a client, because a live engine may still use it; the copy
+        stays shared through the weak cache until unused. An index that owns a connection
+        (OpenSearch) closes it itself once no index holds that client.
 
         Limit: a copy made before the original index builds its own client does not share
         that later client, so read-only copies first and the original afterwards means two
