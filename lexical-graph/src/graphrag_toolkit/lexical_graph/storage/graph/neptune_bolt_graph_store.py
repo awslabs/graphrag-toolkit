@@ -31,6 +31,9 @@ NEO4J_INSTALL_HINT = "neo4j package not found, install with 'pip install \"neo4j
 # re-authentication and the driver reopens its connections with a new token at expiry.
 AUTH_LIFETIME_SECONDS = 240
 
+# A pooled connection idle longer than this is checked before reuse, so a dead one is replaced rather than failing a read.
+LIVENESS_CHECK_SECONDS = 60
+
 # A write word not preceded by a letter or underscore. A digit may precede it, as in `LIMIT 1SET`.
 _WRITE_CLAUSE = re.compile(r'(?<![^\W\d])(?:CREATE|MERGE|SET|DELETE|REMOVE|CALL)\b', re.IGNORECASE)
 
@@ -83,7 +86,7 @@ def to_https_value(value: Any) -> Any:
             native = native.astimezone(datetime.timezone.utc)
         except (OverflowError, ValueError) as e:
             raise UnsupportedBoltValue(f'DateTime out of range: {e}') from e
-        return native.strftime('%Y-%m-%dT%H:%M:%S.') + f'{native.microsecond // 1000:03d}Z'
+        return f'{native.year:04d}' + native.strftime('-%m-%dT%H:%M:%S.') + f'{native.microsecond // 1000:03d}Z'
     raise UnsupportedBoltValue(type(value).__name__)
 
 
@@ -147,6 +150,7 @@ class NeptuneDatabaseBoltClient(NeptuneDatabaseClient):
                         encrypted=True,
                         max_connection_pool_size=config.max_pool_connections,
                         connection_timeout=config.connect_timeout,
+                        liveness_check_timeout=LIVENESS_CHECK_SECONDS,
                         user_agent=config.user_agent_appid,
                     )
                     weakref.finalize(self, driver.close)

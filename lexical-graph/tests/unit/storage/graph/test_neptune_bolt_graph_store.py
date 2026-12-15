@@ -262,6 +262,11 @@ class TestToHttpsValue:
         dt = neo4j_time.DateTime(2026, 11, 27, 9, 0, 0)
         assert to_https_value(dt) == '2026-11-27T09:00:00.000Z'
 
+    def test_year_before_1000_is_zero_padded(self):
+        """A year below 1000 must render with four digits, as HTTPS returns it."""
+        dt = neo4j_time.DateTime(999, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+        assert to_https_value(dt) == '0999-01-02T03:04:05.000Z'
+
     @pytest.mark.parametrize('dt', [
         neo4j_time.DateTime(9999, 12, 31, 23, 59, 59, tzinfo=datetime.timezone(datetime.timedelta(hours=-5))),
         neo4j_time.DateTime(1, 1, 1, 0, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=1))),
@@ -393,11 +398,12 @@ class TestDriver:
 
     @patch(f'{BOLT_MODULE}.GraphRAGConfig')
     def test_driver_follows_client_settings(self, mock_config):
-        """The driver must take its connect timeout and user agent from the client config."""
+        """The driver must take its connect timeout and user agent from the client config and check idle connections."""
         store = _bolt_store(config={'connect_timeout': 7})
         with patch('neo4j.GraphDatabase.driver') as make_driver:
             _ = store.driver
         assert make_driver.call_args.kwargs['connection_timeout'] == 7
+        assert make_driver.call_args.kwargs['liveness_check_timeout'] == 60
         assert make_driver.call_args.kwargs['user_agent'].startswith('graphrag-lexical-graph-')
 
     @patch(f'{BOLT_MODULE}.GraphRAGConfig')
