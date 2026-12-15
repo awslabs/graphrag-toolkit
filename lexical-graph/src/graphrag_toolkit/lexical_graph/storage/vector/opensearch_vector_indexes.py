@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+import weakref
 from typing import List, Any, Optional, Iterable, Dict
 from dataclasses import dataclass
 
@@ -492,6 +493,13 @@ def create_opensearch_vector_client(endpoint, index_name, dimensions, embed_mode
             
     return client
         
+def _close_os_client(os_client):
+    """Closes an OpenSearch client, logging (never raising) a failure; used as a finalizer."""
+    try:
+        os_client.close()
+    except Exception as err:
+        logger.warning(f'Error while closing OpenSearch client: {err}')
+
 class DummyOpensearchVectorClient():
     """
     A client for interfacing with an OpenSearch vector store.
@@ -629,12 +637,14 @@ class OpenSearchIndex(VectorIndex):
         Returns:
             dict: The serialized state of the object.
         """
-        # shortcut: a read-only copy of this index shares this client and is not told it was closed, and a
-        # Dummy client cached after a missing index stays until the store is rebuilt; revisit if either bites.
-        if self._client and self._client._os_client:
-            self._client._os_client.close()
-        self._client = None
-        return super().__getstate__()
+        # The client is not pickled. It is not closed here either: a read-only copy of this index may
+        # share it, and it is closed when the last index holding it is gone (see `client`).
+        # shortcut: a Dummy client cached after a missing index stays until the store is rebuilt; revisit if it bites.
+        state = super().__getstate__()
+        private = dict(state.get('__pydantic_private__') or {})
+        private['_client'] = None
+        state['__pydantic_private__'] = private
+        return state
         
     @property
     def client(self) -> OpensearchVectorClient:
@@ -657,8 +667,7 @@ class OpenSearchIndex(VectorIndex):
         """
         if self._client:
             if self._client._index != self.underlying_index_name():
-                if self._client._os_client:
-                    self._client._os_client.close()
+                # Not closed here: a copy may share the client; it closes when the last holder is gone
                 self._client = None
 
         if not self._client:
@@ -670,6 +679,10 @@ class OpenSearchIndex(VectorIndex):
                     self.embed_model,
                     client_kwargs=self.client_kwargs,
                 )
+                # Copies of this index share the client, so close the connection only when no index holds
+                # the client any more. The finalizer holds the connection, never the client or an index.
+                if self._client._os_client:
+                    weakref.finalize(self._client, _close_os_client, self._client._os_client)
             else:
                 self._client = DummyOpensearchVectorClient()
         return self._client

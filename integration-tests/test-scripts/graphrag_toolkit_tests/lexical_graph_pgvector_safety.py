@@ -326,10 +326,14 @@ class LexicalGraphPGVectorTenantIsolation(LexicalGraphPGVectorInjectionSafety):
                 writer_a.add_embeddings([node_a])
                 writer_b.add_embeddings([node_b])
 
-                seen_by_a = {r['marker'] for r in reader(tenant_a).top_k(query, top_k=10)}
-                seen_by_b = {r['marker'] for r in reader(tenant_b).top_k(query, top_k=10)}
-                rows_a = reader(tenant_a).get_embeddings([node_a.id_, node_b.id_])
-                rows_b = reader(tenant_b).get_embeddings([node_a.id_, node_b.id_])
+                # Both readers are obtained before either query runs, so a shared index object that the
+                # second call changes shows up as a cross-tenant read, not as a missing table
+                reader_a, reader_b = reader(tenant_a), reader(tenant_b)
+
+                seen_by_a = {r['marker'] for r in reader_a.top_k(query, top_k=10)}
+                seen_by_b = {r['marker'] for r in reader_b.top_k(query, top_k=10)}
+                rows_a = reader_a.get_embeddings([node_a.id_, node_b.id_])
+                rows_b = reader_b.get_embeddings([node_a.id_, node_b.id_])
                 ids_a = [r['id'] for r in rows_a]
                 ids_b = [r['id'] for r in rows_b]
             finally:
