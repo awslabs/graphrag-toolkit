@@ -40,11 +40,14 @@ class TestTokenize:
         # a mark with no composed form belongs to its letter too
         assert tokenize('q\u0323') == ['q\u0323']
 
-    def test_a_joiner_stays_inside_its_word(self):
-        """fuzzy_string's _in_word keeps U+200C and U+200D too, so a ZWJ conjunct and
-        a Persian word written with a ZWNJ each stay one term"""
+    def test_a_zero_width_joiner_stays_inside_its_word(self):
         assert tokenize('क्\u200dष') == ['क्\u200dष']
-        assert tokenize('می\u200cروم') == ['می\u200cروم']
+
+    def test_zero_width_non_joiner_preserves_partial_and_spaced_recall(self):
+        index = BM25Index([tokenize('کتاب\u200cها')])
+        assert tokenize('کتاب\u200cها') == ['کتاب', 'ها']
+        assert index.top(tokenize('کتاب'), 1) == [0]
+        assert index.top(tokenize('کتاب ها'), 1) == [0]
 
     def test_marks_and_joiners_cannot_start_a_token(self):
         assert tokenize('👩\u200d👩\u200d👧') == []
@@ -53,6 +56,7 @@ class TestTokenize:
 
     def test_underscore_splits_non_ascii_words(self):
         assert tokenize('café_noir') == ['café', 'noir']
+        assert tokenize('का_दाम') == ['का', 'दाम']
 
     def test_words_that_differ_only_by_a_mark_are_different_terms(self):
         """Read as a word break, both of these are the single term 'क'"""
