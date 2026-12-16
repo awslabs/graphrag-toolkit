@@ -68,18 +68,18 @@ class FallbackExtractionTransform(TransformComponent):
             ) from e
         return super().__getstate__()
 
-    def _run_isolated(self, transform, nodes: List[BaseNode]) -> List[BaseNode]:
+    def _run_isolated(self, transform, nodes: List[BaseNode], **kwargs) -> List[BaseNode]:
         """Run transform over nodes, attributing a raised exception to the
         specific node(s) that caused it instead of the whole batch."""
         try:
-            return list(transform(nodes))
+            return list(transform(nodes, **kwargs))
         except Exception as e:
             logger.warning(f'{type(transform).__name__} failed on a batch of {len(nodes)} nodes, retrying each node: {error_text(e)}')
 
         processed = []
         for node in nodes:
             try:
-                processed.extend(transform([node]))
+                processed.extend(transform([node], **kwargs))
             except Exception as e:
                 logger.error(f'Error running {type(transform).__name__} for node {node.node_id}: {error_text(e)}')
                 node.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
@@ -101,7 +101,7 @@ class FallbackExtractionTransform(TransformComponent):
                 for node in pending:
                     node.metadata.pop(EXTRACTION_STATUS_KEY, None)
                     node.metadata.pop(EXTRACTION_ERROR_KEY, None)
-            processed = self._run_isolated(transform, pending)
+            processed = self._run_isolated(transform, pending, **kwargs)
             still_failed = []
             for node in processed:
                 if node.metadata.get(EXTRACTION_STATUS_KEY) == EXTRACTION_STATUS_FAILED:
@@ -138,7 +138,8 @@ class FallbackExtractionStage(ExtractionStage):
     that needs to act on it reads EXTRACTION_STATUS_KEY. The run still
     completes. A re-run with build checkpoints extracts quarantined nodes
     again, because checkpoints don't record them. A chain cannot hold a
-    batch stage.
+    batch stage. A stage later in the chain only sees nodes an earlier stage
+    failed, so the chain requires every input any of its stages reads.
     """
 
     def __init__(self, chain: List[ExtractionStage]):
@@ -154,12 +155,10 @@ class FallbackExtractionStage(ExtractionStage):
 
     def input_keys(self) -> List[str]:
         keys: List[str] = []
-        produced: List[str] = []
         for stage in self._chain:
             for key in stage.input_keys():
-                if key not in keys and key not in produced:
+                if key not in keys:
                     keys.append(key)
-            produced.extend(stage.output_keys())
         return keys
 
     def output_keys(self) -> List[str]:

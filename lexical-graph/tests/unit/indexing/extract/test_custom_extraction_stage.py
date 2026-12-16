@@ -230,6 +230,13 @@ class TestCustomExtractionStageChecksTheResult:
         assert good.metadata[TOPICS_KEY] == {'topics': []}
         assert EXTRACTION_STATUS_KEY not in good.metadata
 
+    def test_a_topic_collection_object_is_written_as_a_dict(self):
+        """A TopicCollection returned in place of a dict must be written to the node as a dict."""
+        from graphrag_toolkit.lexical_graph.indexing.model import TopicCollection
+
+        result = self.run(lambda n: {TOPICS_KEY: TopicCollection(topics=[])}, output_keys=[TOPICS_KEY])
+        assert result.metadata[TOPICS_KEY] == {'topics': []}
+
 
 class TestCustomExtractionStageErrorText:
 

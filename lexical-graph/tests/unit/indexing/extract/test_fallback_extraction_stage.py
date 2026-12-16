@@ -53,16 +53,16 @@ class TestFallbackExtractionStageContract:
             FallbackExtractionStage(chain=[])
 
     def test_input_keys_union_across_chain_without_duplicates(self):
-        """The chain must require every key a stage in it reads that no earlier stage in the chain writes."""
+        """The chain must require every key any stage in it reads, even one an earlier stage in the chain writes."""
         primary = CustomExtractionStage(
             extractor_fn=always_fails, input_keys=['primary_in', 'shared'], output_keys=['out'],
         )
         fallback = CustomExtractionStage(
-            extractor_fn=always_succeeds('fb'), input_keys=['shared', 'fallback_in'], output_keys=['out'],
+            extractor_fn=always_succeeds('fb'), input_keys=['shared', 'out'], output_keys=['out'],
         )
         stage = FallbackExtractionStage(chain=[primary, fallback])
 
-        assert stage.input_keys() == ['primary_in', 'shared', 'fallback_in']
+        assert stage.input_keys() == ['primary_in', 'shared', 'out']
 
     @pytest.mark.parametrize('stage_name', ['BatchLLMPropositionStage', 'BatchTopicExtractionStage'])
     def test_a_batch_stage_in_the_chain_is_rejected(self, stage_name):
@@ -158,6 +158,30 @@ class TestFallbackExtractionStageRecovery:
         assert result.metadata['out'] == 'no-status:doc-1'
         assert EXTRACTION_STATUS_KEY not in result.metadata
         assert EXTRACTION_ERROR_KEY not in result.metadata
+
+    def test_call_kwargs_reach_every_stage_in_the_chain(self):
+        """Keyword arguments passed to the chain must reach each stage it runs."""
+        seen = []
+
+        class RecordingTransform:
+            def __call__(self, nodes, **kwargs):
+                seen.append(kwargs)
+                for n in nodes:
+                    n.metadata[EXTRACTION_STATUS_KEY] = EXTRACTION_STATUS_FAILED
+                return nodes
+
+        class RecordingStage(ExtractionStage):
+            def input_keys(self):
+                return []
+
+            def output_keys(self):
+                return ['out']
+
+            def as_transform(self):
+                return RecordingTransform()
+
+        FallbackExtractionStage(chain=[RecordingStage(), RecordingStage()]).as_transform()([node()], show_progress=True)
+        assert seen == [{'show_progress': True}, {'show_progress': True}]
 
 
 class TestFallbackExtractionStagePerDocumentIsolationInABatch:
@@ -430,10 +454,12 @@ class TestFallbackExtractionStageSchema:
 
         schema = ExtractionSchema(entity_types={'Person': EntityTypeConfig()}, strict=True)
         topics = CustomExtractionStage(extractor_fn=lambda node: {TOPICS_KEY: {}}, output_keys=[TOPICS_KEY])
-        chain = FallbackExtractionStage(chain=[topics, SchemaFilterStage(schema=schema)])
-        config = ExtractionConfig.from_stages(stages=[chain], schema=schema)
+        chain = FallbackExtractionStage(chain=[SchemaFilterStage(schema=schema)])
+        config = ExtractionConfig.from_stages(stages=[topics, chain], schema=schema)
         (_, components) = LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=config))
-        assert [type(c).__name__ for c in components[1:]] == ['ClearExtractionStatus', 'FallbackExtractionTransform', 'SchemaFilter']
+        assert [type(c).__name__ for c in components[1:]] == [
+            'ClearExtractionStatus', 'CustomExtractionTransform', 'FallbackExtractionTransform', 'SchemaFilter'
+        ]
 
 
 class TestFallbackExtractionStageQuarantine:

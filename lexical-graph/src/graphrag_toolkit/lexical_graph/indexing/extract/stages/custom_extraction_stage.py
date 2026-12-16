@@ -62,7 +62,7 @@ class CustomExtractionTransform(TransformComponent):
         if undeclared:
             raise ExtractorResultError(f'{self.name}: extractor_fn returned {len(undeclared)} key(s) not in output_keys {self.output_keys}')
         if TOPICS_KEY in result:
-            TopicCollection.model_validate(result[TOPICS_KEY])
+            result = {**result, TOPICS_KEY: TopicCollection.model_validate(result[TOPICS_KEY]).model_dump()}
         return result
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
