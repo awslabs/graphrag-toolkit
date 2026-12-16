@@ -64,7 +64,7 @@ config = ExtractionConfig.from_stages(
 | Stage | Description | Requires |
 |-------|-------------|----------|
 | `CustomExtractionStage(extractor_fn, input_keys=[...], output_keys=[...])` | Runs your own per-node function | whatever you declare |
-| `FallbackExtractionStage(chain=[...])` | Retries nodes a stage failed with the next stage in the chain | every input a stage in the chain reads that an earlier stage in the chain doesn't write |
+| `FallbackExtractionStage(chain=[...])` | Retries nodes a stage failed with the next stage in the chain | every input any stage in the chain reads |
 
 ## Defining a Schema
 
@@ -166,7 +166,7 @@ config = ExtractionConfig.from_stages(
 
 ## Writing Custom Stages
 
-For per-node logic, wrap a function in `CustomExtractionStage`. It returns a dict of metadata to add to the node, and every key in it must be listed in `output_keys`; an exception marks only that node as failed:
+For per-node logic, wrap a function in `CustomExtractionStage`. It returns a dict of metadata to add to the node, and every key in it must be listed in `output_keys`. An exception marks only that node as failed, and a re-run with build checkpoints extracts it again:
 
 ```python
 from graphrag_toolkit.lexical_graph.indexing.extract import CustomExtractionStage
