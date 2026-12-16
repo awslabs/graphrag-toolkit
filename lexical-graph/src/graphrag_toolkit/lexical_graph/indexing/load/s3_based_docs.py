@@ -21,7 +21,7 @@ from typing import List, Any, Generator, Iterable, Optional, Dict, Callable, Set
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler
 from graphrag_toolkit.lexical_graph.indexing.utils.hash_utils import get_hash
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument, SourceType, source_documents_from_source_types
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
 from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY
 from graphrag_toolkit.lexical_graph import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
@@ -1151,7 +1151,7 @@ class S3BasedDocs(NodeHandler):
         """
         Filters the metadata within a TextNode object and its associated relationships to retain only
         specific keys. Deletes metadata keys that are neither in the allowed set of keys
-        (PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY) nor in the user-specified metadata keys (metadata_keys).
+        (PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY) nor in the user-specified metadata keys (metadata_keys).
 
         Args:
             node (TextNode): The TextNode whose metadata and relationships' metadata will be filtered.
@@ -1175,7 +1175,7 @@ class S3BasedDocs(NodeHandler):
             """
             keys_to_delete = []
             for key in metadata.keys():
-                if key not in [PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY]:
+                if key not in [PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY]:
                     if self.metadata_keys is not None and key not in self.metadata_keys:
                         keys_to_delete.append(key)
             for key in keys_to_delete:

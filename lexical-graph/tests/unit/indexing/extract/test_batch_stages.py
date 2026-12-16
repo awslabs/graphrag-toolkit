@@ -74,6 +74,16 @@ class TestBatchTopicExtractionStage:
             stage.as_transform()
         assert extractor.call_args.kwargs['schema_constraints'] == schema.format_as_prompt_constraint()
 
+    def test_no_provider_sends_the_default_entity_classifications(self):
+        """A batch topic stage built without a provider must send the default pipeline's entity classifications."""
+        from unittest.mock import patch
+        from graphrag_toolkit.lexical_graph.indexing.constants import DEFAULT_ENTITY_CLASSIFICATIONS
+
+        stage = BatchTopicExtractionStage(batch_config=MagicMock())
+        with patch('graphrag_toolkit.lexical_graph.indexing.extract.stages.batch_stages.BatchTopicExtractorSync') as extractor:
+            stage.as_transform()
+        assert extractor.call_args.kwargs['entity_classification_provider'](None) == DEFAULT_ENTITY_CLASSIFICATIONS
+
 
 class TestWithSchema:
     """Tests for ExtractionStage.with_schema."""

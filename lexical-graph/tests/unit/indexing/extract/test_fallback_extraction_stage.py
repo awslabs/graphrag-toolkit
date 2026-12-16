@@ -52,14 +52,28 @@ class TestFallbackExtractionStageContract:
         with pytest.raises(ValueError):
             FallbackExtractionStage(chain=[])
 
-    def test_input_keys_come_from_first_stage_in_chain(self):
+    def test_input_keys_union_across_chain_without_duplicates(self):
+        """The chain must require every key a stage in it reads that no earlier stage in the chain writes."""
         primary = CustomExtractionStage(
-            extractor_fn=always_fails, input_keys=['primary_in'], output_keys=['out'],
+            extractor_fn=always_fails, input_keys=['primary_in', 'shared'], output_keys=['out'],
         )
-        fallback = CustomExtractionStage(extractor_fn=always_succeeds('fb'), output_keys=['out'])
+        fallback = CustomExtractionStage(
+            extractor_fn=always_succeeds('fb'), input_keys=['shared', 'fallback_in'], output_keys=['out'],
+        )
         stage = FallbackExtractionStage(chain=[primary, fallback])
 
-        assert stage.input_keys() == ['primary_in']
+        assert stage.input_keys() == ['primary_in', 'shared', 'fallback_in']
+
+    @pytest.mark.parametrize('stage_name', ['BatchLLMPropositionStage', 'BatchTopicExtractionStage'])
+    def test_a_batch_stage_in_the_chain_is_rejected(self, stage_name):
+        """A chain must refuse a batch stage, which the pipeline cannot configure inside a chain."""
+        from unittest.mock import MagicMock
+        from graphrag_toolkit.lexical_graph.indexing.extract.stages import batch_stages
+
+        batch_stage = getattr(batch_stages, stage_name)(batch_config=MagicMock())
+        primary = CustomExtractionStage(extractor_fn=always_fails, output_keys=['out'])
+        with pytest.raises(ValueError, match='batch stage'):
+            FallbackExtractionStage(chain=[primary, batch_stage])
 
     def test_output_keys_union_across_chain_without_duplicates(self):
         primary = CustomExtractionStage(extractor_fn=always_fails, output_keys=['out', 'shared'])
