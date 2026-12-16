@@ -49,7 +49,7 @@ config = ExtractionConfig.from_stages(
 
 | Stage | Description | Requires |
 |-------|-------------|----------|
-| `LLMTopicExtractionStage()` | Extracts topics, entities, and relationships from propositions | propositions |
+| `LLMTopicExtractionStage()` | Extracts topics, entities, and relationships from propositions. Without an `entity_classification_provider` it uses the default pipeline's entity classifications | propositions |
 | `LLMTopicExtractionStage(use_propositions=False)` | Extracts directly from source text | — |
 | `BatchTopicExtractionStage(batch_config)` | Batch topic extraction via Bedrock | `BatchConfig` |
 
@@ -64,7 +64,7 @@ config = ExtractionConfig.from_stages(
 | Stage | Description | Requires |
 |-------|-------------|----------|
 | `CustomExtractionStage(extractor_fn, input_keys=[...], output_keys=[...])` | Runs your own per-node function | whatever you declare |
-| `FallbackExtractionStage(chain=[...])` | Retries nodes a stage failed with the next stage in the chain | the first stage's inputs |
+| `FallbackExtractionStage(chain=[...])` | Retries nodes a stage failed with the next stage in the chain | every input a stage in the chain reads that an earlier stage in the chain doesn't write |
 
 ## Defining a Schema
 
@@ -179,7 +179,7 @@ stage = CustomExtractionStage(extractor_fn=tag_language, output_keys=['language'
 
 Define the function in an importable module, not in a notebook cell or as a lambda or closure. Extraction runs in worker processes when `extraction_num_workers` is above 1, and those processes can only load a function they can import. Otherwise set `GraphRAGConfig.extraction_num_workers = 1`.
 
-Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage, or arrives failed or quarantined, is tagged quarantined and adds no topics unless an earlier stage already wrote them. The run still completes, and each extraction batch that quarantines nodes logs a warning with the count. A re-run with build checkpoints does not retry quarantined nodes.
+Wrap stages in `FallbackExtractionStage(chain=[primary, backup])` to retry nodes that failed in `primary` with `backup`. A node that fails every stage, or arrives failed or quarantined, is tagged quarantined and adds no topics unless an earlier stage already wrote them. The run still completes, and each extraction batch that quarantines nodes logs a warning with the count. A re-run with build checkpoints extracts quarantined nodes again, because checkpoints don't record them. A chain can't hold a batch stage. Add batch stages to `from_stages` directly.
 
 For full control, implement the `ExtractionStage` ABC:
 
