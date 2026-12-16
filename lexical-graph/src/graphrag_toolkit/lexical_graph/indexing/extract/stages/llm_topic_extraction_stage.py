@@ -8,8 +8,8 @@ from llama_index.core.schema import TransformComponent
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_stage import ExtractionStage
 from graphrag_toolkit.lexical_graph.indexing.extract.extraction_schema import ExtractionSchema
 from graphrag_toolkit.lexical_graph.indexing.extract.topic_extractor import TopicExtractor
-from graphrag_toolkit.lexical_graph.indexing.extract.preferred_values import PreferredValuesProvider
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
+from graphrag_toolkit.lexical_graph.indexing.extract.preferred_values import PreferredValuesProvider, default_preferred_values
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS
 from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCacheType
 
 
@@ -58,7 +58,7 @@ class LLMTopicExtractionStage(ExtractionStage):
             source_metadata_field=PROPOSITIONS_KEY if self._use_propositions else None,
             prompt_template=self._prompt_template,
             llm=self._llm,
-            entity_classification_provider=self._entity_classification_provider,
+            entity_classification_provider=self._entity_classification_provider or default_preferred_values(DEFAULT_ENTITY_CLASSIFICATIONS),
             topic_provider=self._topic_provider,
             schema_constraints=schema_constraints,
         )
