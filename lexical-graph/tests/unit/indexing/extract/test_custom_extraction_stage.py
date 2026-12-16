@@ -12,6 +12,7 @@ from graphrag_toolkit.lexical_graph.indexing.constants import (
     EXTRACTION_STATUS_KEY,
     EXTRACTION_ERROR_KEY,
     EXTRACTION_STATUS_FAILED,
+    TOPICS_KEY,
 )
 
 
@@ -210,12 +211,24 @@ class TestCustomExtractionStageChecksTheResult:
         """A result key not in output_keys must fail the node and leave its metadata unchanged."""
         result = self.run(lambda n: {'out': 'x', 'source': 'overwritten'})
         assert result.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_FAILED
-        assert 'source' in result.metadata[EXTRACTION_ERROR_KEY]
+        assert '1 key(s) not in output_keys' in result.metadata[EXTRACTION_ERROR_KEY]
         assert 'out' not in result.metadata and 'source' not in result.metadata
 
     def test_a_result_within_output_keys_is_written(self):
         """A dict result whose keys are all in output_keys must be written to the node."""
         assert self.run(lambda n: {'out': 'x'}).metadata['out'] == 'x'
+
+    def test_malformed_topics_fail_only_their_own_node(self):
+        """A topics value that is not a valid topic collection must fail its node and leave the other nodes written."""
+        def extractor_fn(n):
+            return {TOPICS_KEY: 'not topics' if n.text == 'bad' else {'topics': []}}
+
+        stage = CustomExtractionStage(extractor_fn=extractor_fn, output_keys=[TOPICS_KEY], name='MyNER')
+        bad, good = stage.as_transform()([node('bad'), node('good')])
+        assert bad.metadata[EXTRACTION_STATUS_KEY] == EXTRACTION_STATUS_FAILED
+        assert TOPICS_KEY not in bad.metadata
+        assert good.metadata[TOPICS_KEY] == {'topics': []}
+        assert EXTRACTION_STATUS_KEY not in good.metadata
 
 
 class TestCustomExtractionStageErrorText:
@@ -251,11 +264,12 @@ class TestCustomExtractionStageContractErrorIsKeptWhole:
         from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import ExtractorResultError
         assert issubclass(ExtractorResultError, ValueError)
 
-    def test_the_undeclared_keys_error_is_not_truncated(self):
-        """The error for undeclared result keys must list every declared and undeclared key in full."""
+    def test_the_undeclared_keys_error_keeps_the_declared_keys_and_omits_the_undeclared(self):
+        """The error must list every declared key in full and must not name an undeclared key, which can carry document text."""
         declared = ['entities_from_the_in_house_ner_service', 'languages_detected_in_the_document']
-        stage = CustomExtractionStage(extractor_fn=lambda n: {'surprise_key': 1}, output_keys=declared, name='MyNER')
+        document_text = 'Acme Corp confidential merger terms ' * 5
+        stage = CustomExtractionStage(extractor_fn=lambda n: {document_text: 1}, output_keys=declared, name='MyNER')
         [result] = stage.as_transform()([node()])
         error = result.metadata[EXTRACTION_ERROR_KEY]
-        assert "'surprise_key'" in error
         assert all(f"'{k}'" in error for k in declared)
+        assert 'Acme Corp' not in error

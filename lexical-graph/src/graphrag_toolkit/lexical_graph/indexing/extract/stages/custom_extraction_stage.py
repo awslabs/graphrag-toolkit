@@ -14,8 +14,10 @@ from graphrag_toolkit.lexical_graph.indexing.constants import (
     EXTRACTION_STATUS_KEY,
     EXTRACTION_ERROR_KEY,
     EXTRACTION_STATUS_FAILED,
+    TOPICS_KEY,
 )
 from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import ExtractorResultError, error_text
+from graphrag_toolkit.lexical_graph.indexing.model import TopicCollection
 
 logger = logging.getLogger(__name__)
 
@@ -51,14 +53,16 @@ class CustomExtractionTransform(TransformComponent):
         return super().__getstate__()
 
     def _checked(self, result) -> Dict[str, Any]:
-        """The extractor's result, which must be a dict whose keys are all in output_keys."""
+        """The extractor's result, which must be a dict whose keys are all in output_keys and whose topics value is a valid TopicCollection."""
         if result is None:
             return {}
         if not isinstance(result, dict):
             raise ExtractorResultError(f'{self.name}: extractor_fn must return a dict, got {type(result).__name__}')
-        undeclared = sorted(set(result) - set(self.output_keys))
+        undeclared = set(result) - set(self.output_keys)
         if undeclared:
-            raise ExtractorResultError(f'{self.name}: extractor_fn returned keys {undeclared} that are not in output_keys {self.output_keys}')
+            raise ExtractorResultError(f'{self.name}: extractor_fn returned {len(undeclared)} key(s) not in output_keys {self.output_keys}')
+        if TOPICS_KEY in result:
+            TopicCollection.model_validate(result[TOPICS_KEY])
         return result
 
     def __call__(self, nodes: Sequence[BaseNode], **kwargs) -> Sequence[BaseNode]:
