@@ -2240,3 +2240,15 @@ class TestASourceLeftOpenWhenTheStreamEnds:
         closing = [marker for marker in markers if marker['final']]
         assert len(closing) == 1
         assert closing[0]['source_chunk_ids'] == ['c1', 'c2']
+
+
+class TestS3BasedDocsKeepsExtractionStatus:
+
+    def test_filter_keeps_the_extraction_status_keys(self):
+        """The extraction status and error must survive the metadata filter, so a reloaded quarantined node stays quarantined."""
+        from graphrag_toolkit.lexical_graph.indexing.constants import EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
+
+        handler = S3BasedDocs(region="us-east-1", bucket_name="test-bucket", key_prefix="prefix", metadata_keys=["source"])
+        node = TextNode(text="Test", id_="n1", metadata={EXTRACTION_STATUS_KEY: "quarantined", EXTRACTION_ERROR_KEY: "RuntimeError: x"})
+        filtered = handler._filter_metadata(node)
+        assert filtered.metadata == {EXTRACTION_STATUS_KEY: "quarantined", EXTRACTION_ERROR_KEY: "RuntimeError: x"}
