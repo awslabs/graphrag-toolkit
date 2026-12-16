@@ -17,6 +17,7 @@ from graphrag_toolkit.lexical_graph.indexing.constants import (
     EXTRACTION_STATUS_QUARANTINED,
 )
 from graphrag_toolkit.lexical_graph.indexing.extract.stages.extraction_status import error_text
+from graphrag_toolkit.lexical_graph.indexing.extract.stages.batch_stages import BatchLLMPropositionStage, BatchTopicExtractionStage
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,7 @@ class FallbackExtractionTransform(TransformComponent):
             first_error = exhausted[0].metadata.get(EXTRACTION_ERROR_KEY) or 'unknown'
             logger.warning(
                 f'FallbackExtractionStage quarantined {len(exhausted)} of {len(nodes)} nodes '
-                f'(first error: {first_error.split(":", 1)[0]}). A re-run with build checkpoints skips these nodes.'
+                f'(first error: {first_error.split(":", 1)[0]}). A re-run with build checkpoints retries these nodes.'
             )
 
         # Input order keeps a source document's chunks contiguous downstream.
@@ -135,13 +136,16 @@ class FallbackExtractionStage(ExtractionStage):
     succeeded. Nothing downstream reads the quarantined status: a quarantined
     node adds no topics unless an earlier stage already wrote them. A caller
     that needs to act on it reads EXTRACTION_STATUS_KEY. The run still
-    completes, and build checkpoints mark quarantined nodes done, so a re-run
-    with checkpoints does not retry them.
+    completes. A re-run with build checkpoints extracts quarantined nodes
+    again, because checkpoints don't record them. A chain cannot hold a
+    batch stage.
     """
 
     def __init__(self, chain: List[ExtractionStage]):
         if not chain:
             raise ValueError('FallbackExtractionStage requires at least one stage')
+        if any(isinstance(s, (BatchLLMPropositionStage, BatchTopicExtractionStage)) for s in chain):
+            raise ValueError('FallbackExtractionStage cannot hold a batch stage; pass batch stages to from_stages directly')
         self._chain = list(chain)
 
     def with_schema(self, schema) -> None:
@@ -149,7 +153,14 @@ class FallbackExtractionStage(ExtractionStage):
             stage.with_schema(schema)
 
     def input_keys(self) -> List[str]:
-        return self._chain[0].input_keys()
+        keys: List[str] = []
+        produced: List[str] = []
+        for stage in self._chain:
+            for key in stage.input_keys():
+                if key not in keys and key not in produced:
+                    keys.append(key)
+            produced.extend(stage.output_keys())
+        return keys
 
     def output_keys(self) -> List[str]:
         keys: List[str] = []
