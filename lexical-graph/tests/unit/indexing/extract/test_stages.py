@@ -9,7 +9,10 @@ from graphrag_toolkit.lexical_graph.indexing.extract.stages import (
     LocalPropositionStage,
     LLMTopicExtractionStage,
 )
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS
+from graphrag_toolkit.lexical_graph.indexing.extract.preferred_values import default_preferred_values
+
+DEFAULT_CLASSIFICATIONS = default_preferred_values(DEFAULT_ENTITY_CLASSIFICATIONS)
 
 
 class TestLLMPropositionStage:
@@ -118,10 +121,17 @@ class TestLLMTopicExtractionStage:
             source_metadata_field=PROPOSITIONS_KEY,
             prompt_template=None,
             llm=None,
-            entity_classification_provider=None,
+            entity_classification_provider=DEFAULT_CLASSIFICATIONS,
             topic_provider=None,
             schema_constraints='',
         )
+
+    @patch('graphrag_toolkit.lexical_graph.indexing.extract.stages.llm_topic_extraction_stage.TopicExtractor')
+    def test_a_given_provider_replaces_the_default_classifications(self, mock_cls):
+        """A provider passed to the stage must reach the extractor in place of the default classifications."""
+        provider = default_preferred_values(['Clause'])
+        LLMTopicExtractionStage(entity_classification_provider=provider).as_transform()
+        assert mock_cls.call_args.kwargs['entity_classification_provider'] is provider
 
     @patch('graphrag_toolkit.lexical_graph.indexing.extract.stages.llm_topic_extraction_stage.TopicExtractor')
     def test_as_transform_without_propositions(self, mock_cls):
@@ -132,7 +142,7 @@ class TestLLMTopicExtractionStage:
             source_metadata_field=None,
             prompt_template=None,
             llm=None,
-            entity_classification_provider=None,
+            entity_classification_provider=DEFAULT_CLASSIFICATIONS,
             topic_provider=None,
             schema_constraints='',
         )
