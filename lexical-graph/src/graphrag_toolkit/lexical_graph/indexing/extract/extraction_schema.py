@@ -37,6 +37,10 @@ class ExtractionSchema:
     relationship_types: List[str] = field(default_factory=list)
     strict: bool = False
 
+    def __post_init__(self):
+        if self.strict and not self.entity_types and not self.relationship_types:
+            raise ValueError('A strict ExtractionSchema needs at least one entity type or relationship type')
+
     def entity_type_names(self) -> List[str]:
         """Return sorted list of entity type names."""
         return sorted(self.entity_types.keys())

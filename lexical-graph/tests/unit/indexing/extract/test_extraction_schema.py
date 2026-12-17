@@ -103,3 +103,19 @@ class TestExtractionSchema:
         result = schema.format_as_prompt_constraint()
         assert 'Person' in result
         assert ' - ' not in result
+
+
+class TestStrictSchemaValidation:
+
+    def test_strict_without_types_raises(self):
+        """A strict schema must list at least one entity type or relationship type."""
+        with pytest.raises(ValueError, match='at least one entity type or relationship type'):
+            ExtractionSchema(strict=True)
+
+    def test_strict_with_only_relationship_types_is_allowed(self):
+        """A strict schema may list relationship types alone."""
+        assert ExtractionSchema(relationship_types=['WORKS_FOR'], strict=True).strict
+
+    def test_non_strict_without_types_is_allowed(self):
+        """A non-strict schema may list no types."""
+        assert not ExtractionSchema().strict
