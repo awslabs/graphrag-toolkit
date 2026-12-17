@@ -1,6 +1,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
+import pickle
+
 import pytest
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_config import BatchConfig
 
@@ -315,3 +318,39 @@ class TestBatchConfigQuotaWait:
                 bucket_name="test-bucket",
                 max_quota_wait_seconds=-1
             )
+
+    def test_scheduling_defaults_to_waves(self):
+        """Verify scheduling is wave scheduling unless queue scheduling is asked for."""
+        config = BatchConfig(role_arn="arn", region="us-east-1", bucket_name="test-bucket")
+
+        assert config.scheduling == "waves"
+
+    def test_scheduling_accepts_queue(self):
+        """Verify scheduling accepts 'queue'."""
+        config = BatchConfig(role_arn="arn", region="us-east-1", bucket_name="test-bucket", scheduling="queue")
+
+        assert config.scheduling == "queue"
+
+    def test_unknown_scheduling_raises(self):
+        """Verify a scheduling that is neither 'waves' nor 'queue' raises ValueError."""
+        with pytest.raises(ValueError, match="scheduling"):
+            BatchConfig(role_arn="arn", region="us-east-1", bucket_name="test-bucket", scheduling="fifo")
+
+
+class TestBatchConfigScheduling:
+    """Tests for the scheduling setting."""
+
+    @pytest.mark.parametrize("scheduling", ["Queue", "QUEUE", "Waves", " queue", "queue ", "", None, 1, ["queue"]])
+    def test_scheduling_is_matched_exactly(self, scheduling):
+        """Verify only the exact strings 'waves' and 'queue' are accepted."""
+        with pytest.raises(ValueError, match="scheduling"):
+            BatchConfig(role_arn="arn", region="us-east-1", bucket_name="test-bucket", scheduling=scheduling)
+
+    def test_scheduling_survives_pickling_and_copying(self):
+        """Verify a config sent to a worker process keeps its scheduling."""
+        config = BatchConfig(role_arn="arn", region="us-east-1", bucket_name="test-bucket", scheduling="queue")
+
+        assert pickle.loads(pickle.dumps(config)) == config
+        assert pickle.loads(pickle.dumps(config)).scheduling == "queue"
+        assert dataclasses.asdict(config)["scheduling"] == "queue"
+        assert dataclasses.replace(config, max_batch_size=500).scheduling == "queue"

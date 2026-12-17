@@ -462,6 +462,7 @@ You can use [Amazon Bedrock batch inference](https://docs.aws.amazon.com/bedrock
 | `max_num_concurrent_batches` | Maximum concurrent batch jobs per worker | `3` |
 | `max_quota_wait_seconds` | How long to keep retrying, about once a minute, a job that Bedrock refuses because the batch job quota is full (`0` fails on the first refusal) | `3600` |
 | `delete_on_success` | Whether to delete S3 job files after a successful run | `True` |
+| `scheduling` | `'waves'` starts the next group of documents when every job of the last one has finished. `'queue'` runs each job on the next free slot, with no group to wait for (see [Queue scheduling](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/#queue-scheduling)) | `'waves'` |
 
 #### Metadata filtering
 

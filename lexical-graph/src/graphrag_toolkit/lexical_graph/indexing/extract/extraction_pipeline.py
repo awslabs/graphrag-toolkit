@@ -6,6 +6,7 @@ import logging
 import math
 import multiprocessing
 import time
+from contextlib import closing
 from collections import defaultdict, deque
 from dataclasses import replace
 from pipe import Pipe
@@ -25,8 +26,12 @@ from graphrag_toolkit.lexical_graph.indexing.extract.docs_to_nodes import DocsTo
 from graphrag_toolkit.lexical_graph.indexing.extract.id_rewriter import IdRewriter
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_extractor_base import BatchExtractorBase
 from graphrag_toolkit.lexical_graph.indexing.extract.bucket_filler import BucketFiller
+from graphrag_toolkit.lexical_graph.indexing.extract.job_cutter import JobCutter
+from graphrag_toolkit.lexical_graph.indexing.extract.batch_job_scheduler import BatchJobScheduler
 from graphrag_toolkit.lexical_graph.indexing.extract.run_plan import RunPlan, RunPlanMismatch
-from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import BEDROCK_MIN_BATCH_SIZE, BEDROCK_MAX_BATCH_SIZE
+from graphrag_toolkit.lexical_graph.indexing.extract.run_store import RunRecordError
+from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import BEDROCK_MIN_BATCH_SIZE, BEDROCK_MAX_BATCH_SIZE, take_quota_wait_seconds
+from graphrag_toolkit.lexical_graph.utils import llm_concurrency
 from graphrag_toolkit.lexical_graph.utils.arg_utils import coalesce
 
 from llama_index.core.node_parser import NodeParser
@@ -39,6 +44,12 @@ from llama_index.core.schema import BaseNode, Document
 from llama_index.core.schema import NodeRelationship
 
 logger = logging.getLogger(__name__)
+
+# The most workers a run plan may name for the queue path. This is a sanity
+# bound on the plan, not Bedrock's quota: each worker runs up to
+# max_num_concurrent_batches slots, and each slot can hold a paid batch job, so a
+# plan asking for more workers than this was not written by a run of this library.
+MAX_PLAN_WORKERS = 512
 
 
 def _document_id(source_document:SourceDocument) -> str:
@@ -59,6 +70,26 @@ def _document_id(source_document:SourceDocument) -> str:
     source = source_document.nodes[0].relationships.get(NodeRelationship.SOURCE)
 
     return source.node_id if source is not None else source_document.nodes[0].node_id
+
+
+def _checked_plan_sizes(plan:RunPlan) -> RunPlan:
+    """
+    The plan, once its worker count and batch size are known to be usable.
+
+    The plan is read back from storage on a restart, and the queue path starts a
+    thread per slot from what it says, so a damaged or altered plan is refused
+    before any thread starts.
+    """
+    for name, limit in (('num_workers', MAX_PLAN_WORKERS), ('batch_size', None)):
+        value = getattr(plan, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1 or (limit and value > limit):
+            raise RunRecordError(
+                f'A run plan holds a {name} this run cannot use '
+                f'[{name}: {value!r}, run_id: {plan.run_id!r}'
+                f'{f", most allowed: {limit}" if limit else ""}]'
+            )
+
+    return plan
 
 
 def _json_carriable(config:dict) -> dict:
@@ -421,6 +452,7 @@ class ExtractionPipeline():
         self._batch_config = self._find_batch_config(components)
         self._auto_tune = bool(self._batch_config and getattr(self._batch_config, 'auto_tune', False))
         self._explicit_batch_size = explicit_batch_size
+        self._scheduling = self._resolve_scheduling()
 
         if self._auto_tune:
             logger.info(
@@ -433,6 +465,29 @@ class ExtractionPipeline():
                     f'as the unit of concurrency; max_num_concurrent_batches '
                     f'({self._batch_config.max_num_concurrent_batches}) is not used in this mode'
                 )
+
+    def _resolve_scheduling(self) -> str:
+        """
+        'queue' when the batch config asks for it and every component from the
+        first extractor on is a batch extractor, otherwise 'waves'.
+
+        The queue path runs each extractor as a stage of its own, so a
+        component of another kind in the tail has no stage to run in.
+        """
+        if self._batch_config is None or getattr(self._batch_config, 'scheduling', None) != 'queue':
+            return 'waves'
+
+        _, extractor_transforms = self._split_transformations()
+        if extractor_transforms and all(
+            isinstance(self._unwrap_component(c), BatchExtractorBase) for c in extractor_transforms
+        ):
+            return 'queue'
+
+        logger.warning(
+            'Queue scheduling needs every component after the chunking components to be a batch '
+            'extractor. Using wave scheduling instead.'
+        )
+        return 'waves'
 
     @staticmethod
     def _unwrap_component(c):
@@ -510,10 +565,15 @@ class ExtractionPipeline():
                     'or without an auto-tuning batch extractor.'
                 )
             source_documents, plan = self._follow_run_plan(inputs)
-            yield from self._extract_fixed_batch(source_documents, plan=plan)
+            if self._scheduling == 'queue':
+                yield from self._extract_queued(source_documents, plan=plan)
+            else:
+                yield from self._extract_fixed_batch(source_documents, plan=plan)
             # A run that dies never reaches here, and leaves its records where
             # a restart still finds them.
             self.manifest_store.merge_rollup(GraphRAGConfig.s3)
+        elif self._scheduling == 'queue':
+            yield from self._extract_queued(inputs)
         elif self._auto_tune:
             yield from self._extract_auto_tuned(inputs)
         else:
@@ -569,14 +629,20 @@ class ExtractionPipeline():
         ]
         job_sizes = {extractor.batch_config.max_batch_size for extractor in batch_extractors}
 
-        plan = self.run_plan_store.resolve(RunPlan(
+        offered = RunPlan(
             run_id=self.run_id,
             document_ids=[_document_id(source_document) for source_document in source_documents],
             num_workers=self.num_workers,
             batch_size=self.batch_size,
             config=_json_carriable(GraphRAGConfig.get_config_snapshot()),
             max_batch_size=job_sizes.pop() if len(job_sizes) == 1 else None,
-        ))
+            scheduling=self._scheduling,
+        )
+        if self._scheduling == 'queue':
+            # Refused before it is written, so a restart never meets a plan it refuses.
+            _checked_plan_sizes(offered)
+
+        plan = self.run_plan_store.resolve(offered)
 
         # The extractors cut their own jobs, in the worker processes, so the
         # recorded size has to be in each extractor's config before they go.
@@ -617,6 +683,8 @@ class ExtractionPipeline():
 
         # A plan fixes how this run divides its input, whatever the host or the
         # current configuration would otherwise choose.
+        # The queue path refuses a plan whose sizes are unusable (_checked_plan_sizes).
+        # This path takes the plan's values as they are, as it always has.
         batch_size = plan.batch_size if plan else self.batch_size
         num_workers = plan.num_workers if plan else self.num_workers
         num_processes = min(num_workers, self.host_cores)
@@ -696,8 +764,12 @@ class ExtractionPipeline():
         Mirrors the per-batch preparation in ``_extract_fixed_batch`` but for one
         document at a time so chunk counts are known before bucket assignment.
         """
-        source_documents = [source_document]
+        return self._chunk_source_documents([source_document], chunking_transforms, get_source_metadata)
 
+    def _chunk_source_documents(self, source_documents, chunking_transforms, get_source_metadata):
+        """Apply pre-processing, id rewriting, decorator input hook, chunking, and
+        extraction filters to a group of source documents, returning their filtered
+        chunks. The pre-processors see the group as one batch."""
         for pre_processor in self.pre_processors:
             source_documents = pre_processor.parse_source_docs(source_documents)
 
@@ -937,7 +1009,167 @@ class ExtractionPipeline():
         if final_jobs:
             yield from emit_jobs(final_jobs, 'exhausted', final_docs)
 
-    def _emit_extracted(self, output_nodes, finished_sources=None):
+    def _extract_queued(self, inputs: Iterable[SourceType], plan:Optional[RunPlan]=None):
+        """
+        Extracts data with queue scheduling: no group or round waits for another.
+
+        Documents are prepared in the calling thread in groups of ``batch_size``
+        (one at a time under auto-tuning), their chunks are cut into jobs by a
+        :class:`JobCutter`, and a :class:`BatchJobScheduler` runs each job through
+        every batch extractor in turn on ``num_workers x max_num_concurrent_batches``
+        threads (``num_workers`` under auto-tuning). A job moves to the next
+        extractor as soon as the one before it ends, and its output is emitted as
+        soon as the last extractor ends, so documents arrive in completion order.
+
+        The extract timestamp is taken once, at the start of the run.
+
+        The last piece emitted for a source that spans several jobs is held back
+        until the source is known to be finished, so that it can carry the end
+        marker even when the last job to finish holds none of the source's chunks.
+
+        shortcut: chunking and the pre-processors run on the calling thread, one
+        group at a time; move them to a feeder thread if a chunker is slower than
+        the slots.
+
+        Args:
+            inputs (Iterable[SourceType]): An iterable of input source types.
+            plan (Optional[RunPlan]): The plan a restartable run follows. It
+                fixes ``batch_size`` and ``num_workers``, which the cut depends on.
+
+        Yields:
+            SourceDocument: Processed and extracted source documents.
+        """
+        def get_source_metadata(node):
+            if isinstance(node, Document):
+                return node.metadata
+            else:
+                return node.relationships[NodeRelationship.SOURCE].metadata
+
+        def source_id_of(node):
+            return node.relationships[NodeRelationship.SOURCE].node_id
+
+        chunking_transforms, extractor_transforms = self._split_transformations()
+        extractors = [self._unwrap_component(c) for c in extractor_transforms]
+
+        batch_config = self._batch_config
+        if plan:
+            _checked_plan_sizes(plan)
+        num_workers = plan.num_workers if plan else self.num_workers
+        batch_size = 1 if self._auto_tune else (plan.batch_size if plan else self.batch_size)
+        # The stages may be set to different job sizes. The smallest keeps a job
+        # within every stage, so no stage splits it over more slots than it holds.
+        max_batch_size = min(e.batch_config.max_batch_size for e in extractors)
+        num_slots = num_workers if self._auto_tune else num_workers * max(1, batch_config.max_num_concurrent_batches)
+        run_timestamp = self.extract_timestamp or int(time.time() * 1000)
+
+        # Chunks fed in for each source and not yet through the last stage. Counted
+        # on the way in, because a stage can return fewer nodes than it was given:
+        # a checkpointed run drops chunks already extracted.
+        outstanding = defaultdict(int)
+
+        def stage(component):
+            return lambda nodes: component(nodes, **self.pipeline_kwargs)
+
+        def feed():
+            cutter = JobCutter(num_workers=num_workers, max_batch_size=max_batch_size)
+
+            def tagged(jobs):
+                for job in jobs:
+                    submitted = defaultdict(int)
+                    for node in job:
+                        submitted[source_id_of(node)] += 1
+                    yield job, dict(submitted)
+
+            for batch_num, source_documents in enumerate(
+                iter_batch(source_documents_from_source_types(inputs), batch_size), 1
+            ):
+                chunks = self._chunk_source_documents(source_documents, chunking_transforms, get_source_metadata)
+                for chunk in chunks:
+                    outstanding[source_id_of(chunk)] += 1
+                logger.debug(f'Prepared documents for queued extraction [batch: {batch_num}, chunks: {len(chunks)}]')
+                yield from tagged(cutter.add(chunks))
+
+            yield from tagged(cutter.finish())
+
+        def sources_finished_by(submitted):
+            finished = set()
+            for source_id, count in submitted.items():
+                outstanding[source_id] -= count
+                if outstanding[source_id] <= 0:
+                    del outstanding[source_id]
+                    finished.add(source_id)
+            return finished
+
+        # The cache of clients is filled without a lock, so fill it here, before
+        # any slot thread asks. A run too small for a batch job needs no client,
+        # so a failure to make one is left for the extractor to raise if it does.
+        try:
+            GraphRAGConfig.s3
+            GraphRAGConfig.bedrock
+        except Exception as e:
+            logger.debug(f'Could not create the AWS clients before starting the slots [error: {e!s}]')
+
+        logger.info(
+            f'Running queued batch extraction [stages: {len(extractors)}, slots: {num_slots}, '
+            f'max_batch_size: {max_batch_size}, batch_size: {batch_size}]'
+        )
+
+        # The count of quota seconds is one for the process, so what an earlier
+        # run left in it is not this run's.
+        take_quota_wait_seconds()
+
+        scheduler = BatchJobScheduler(
+            stages=[stage(c) for c in extractor_transforms],
+            num_slots=num_slots,
+            quota_wait_probe=take_quota_wait_seconds
+        )
+
+        # The last piece of each source that has more to come, kept back until the
+        # source ends. If the job that ends it holds no chunk of the source (a stage
+        # dropped them), that piece is the one that carries the end marker.
+        held = {}
+
+        def releasing(pieces, finished_sources):
+            for piece in pieces:
+                source_id = piece.source_id()
+                if source_id in held:
+                    yield held.pop(source_id)
+                if piece.final_part:
+                    yield piece
+                else:
+                    held[source_id] = piece
+
+            for source_id in finished_sources:
+                if source_id in held:
+                    piece = held.pop(source_id)
+                    piece.final_part = True
+                    yield piece
+
+        try:
+            # closing() ends the slots at once if the code below raises or the
+            # caller stops reading.
+            with closing(scheduler.run(feed())) as finished_jobs:
+                for finished in finished_jobs:
+                    finished_sources = sources_finished_by(finished.tag)
+                    yield from releasing(
+                        self._emit_extracted(
+                            finished.nodes,
+                            finished_sources,
+                            extract_timestamp=run_timestamp
+                        ),
+                        finished_sources
+                    )
+        finally:
+            if held:
+                logger.warning(
+                    f'The run ended before these sources were finished, so the latest piece of '
+                    f'each was not returned [sources: {len(held)}]'
+                )
+            # The extractors run in this process, so the pool their calls share
+            # is ours to end.
+            llm_concurrency.shutdown()
+
+    def _emit_extracted(self, output_nodes, finished_sources=None, extract_timestamp=None):
         """Apply extract-timestamp and decorator output hook to extracted nodes,
         reconstruct source documents, and yield them - shared post-processing that
         matches the fixed-batch path.
@@ -947,8 +1179,11 @@ class ExtractionPipeline():
         only the last document emitted for one of those ends its source. None
         means every source here is finished, which is what a caller that runs
         each source to completion in one pass has.
+
+        A caller that emits one source in several calls passes the timestamp
+        it took once, so every piece agrees.
         """
-        extract_timestamp = self.extract_timestamp or int(time.time() * 1000)
+        extract_timestamp = extract_timestamp or self.extract_timestamp or int(time.time() * 1000)
 
         def add_timestamp(node):
             if EXTRACT_TIMESTAMP in node.metadata:

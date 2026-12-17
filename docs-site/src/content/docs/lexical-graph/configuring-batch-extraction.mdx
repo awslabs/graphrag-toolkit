@@ -23,8 +23,12 @@ title: Configuring Batch Extraction
       - [delete_on_success](#delete_on_success)
     - [Auto-tuning](#auto-tuning)
       - [auto_tune](#auto_tune)
+    - [Job scheduling](#job-scheduling)
+      - [scheduling](#scheduling)
   - [Optimizing batch extraction performance](#optimizing-batch-extraction-performance)
   - [Auto-tuning batch extraction](#auto-tuning-batch-extraction)
+  - [Queue scheduling](#queue-scheduling)
+    - [Reading the utilization line](#reading-the-utilization-line)
 
 ### Overview
 
@@ -96,6 +100,12 @@ When set to `True`, enables [auto-tuning batch extraction](#auto-tuning-batch-ex
 
 Coordination with parallelization: under auto-tuning, `extraction_num_workers` sets how many batch jobs a round submits concurrently. `max_num_concurrent_batches` (the per-worker job concurrency of the fixed-batch path) does not apply, because each round job is a single batch. Document chunking runs in the main process so chunk counts are known before a round is packed; only extraction runs concurrently. Keep `extraction_num_workers` within Bedrock's quota on in-progress and submitted batch inference jobs for your model, which is 100 per Region by default for a base model. A job created while the quota is full waits for a slot, for up to [`max_quota_wait_seconds`](#max_quota_wait_seconds).
 
+#### Job scheduling
+
+##### `scheduling`
+
+`'waves'` (the default) or `'queue'`. With `'queue'`, batch jobs are scheduled from a queue instead of in waves. See [Queue scheduling](#queue-scheduling). Any other value raises a `ValueError`.
+
 ### Optimizing batch extraction performance
 
 The most important settings for controlling batch extraction performance are:
@@ -142,3 +152,51 @@ Under auto-tuning you only need to specify `extraction_num_workers` and `max_bat
 **Concurrency under auto-tuning.** Auto-tuning submits up to `extraction_num_workers` batch jobs per round and treats `extraction_num_workers` as the unit of job concurrency. `BatchConfig.max_num_concurrent_batches` — which governs per-worker job concurrency in the fixed-`batch_size` path — is **not used** when auto-tuning is enabled. Size `extraction_num_workers` with Bedrock's per-region quota on in-progress and submitted batch jobs in mind.
 
 **Document integrity and large documents.** A document's chunks may be split across job boundaries (and, for very large documents, across rounds), exactly as in the fixed-`batch_size` path. Output integrity is preserved by `source_id`-keyed storage, which reassembles each document from its chunks regardless of how they were batched — so splitting does not fragment results. The framework still flushes a round before a document would overshoot capacity, keeping a document within one round when it fits. If a single document produces more chunks than a full round's capacity (`extraction_num_workers × max_batch_size`), it is split across rounds and the framework logs a warning; increase `max_batch_size` or `extraction_num_workers` to keep such documents within a single round.
+
+### Queue scheduling
+
+By default a run extracts in waves. The fixed path takes `extraction_batch_size` documents, splits their chunks over `extraction_num_workers` processes, and starts the next group only when every worker has finished. Within a worker, every first-stage job (propositions) must finish before the first second-stage job (topics) starts. Auto-tuning has the same barrier between rounds. When job times differ, some workers wait for the slowest job while Bedrock capacity sits unused.
+
+With `scheduling='queue'` there are no groups, rounds or per-worker stages to wait for:
+
+```python
+batch_config = BatchConfig(
+    role_arn=batch_inference_role,
+    region=aws_region_name,
+    bucket_name=s3_results_bucket,
+    max_batch_size=3000,
+    scheduling='queue',
+)
+```
+
+  - **One pool of slots.** The number of slots is `extraction_num_workers × max_num_concurrent_batches`, or `extraction_num_workers` under auto-tuning (as there). It is the same ceiling of concurrent Bedrock jobs as before. Slots are threads in the process that runs `extract`, so `extraction_num_workers` no longer starts processes for batch extraction.
+  - **Jobs are cut from the stream of chunks.** Documents are prepared in groups of `extraction_batch_size` (one at a time under auto-tuning) and their chunks are cut into jobs of `max_batch_size`. A job is cut off the front only while `max_batch_size` + 100 or more chunks are waiting, and the remainder at the end is split evenly, so every job the cut makes has at least 100 records, the Bedrock minimum, except when the whole run has fewer than 100 chunks. That run is one small job, and the extractors process it chunk by chunk, without batch inference. A job can end up below 100 records later: when a checkpoint or a filter drops chunks after the first extractor, the next extractor gets fewer records than the job had and, under 100, processes them chunk by chunk too (it logs a warning when it does). The cut depends only on the chunks, the smallest `max_batch_size` among the batch extractors and `extraction_num_workers`, so a restart with a `run_id` cuts the same jobs.
+  - **Each job moves on by itself.** When a job finishes the first extractor, the same records go to the next extractor as a job of their own. Nothing is repacked, so no job waits to be filled. A free slot takes a second-stage job before it starts a new first-stage job, so finished work moves on first and documents arrive early.
+  - **Bounded memory.** The run prepares more documents only while fewer than twice as many jobs as slots are waiting, and starts no new first-stage job while that many finished jobs wait to be taken.
+  - **A failure stops the run.** The first failure stops new jobs from starting. Jobs already running finish, results that are ready are returned, and the first error is raised. A failed job is not retried, and jobs already submitted to Bedrock are not stopped, so they are still billed (with a `run_id` their output is recorded and a restart reuses it).
+
+What changes for you:
+
+  - **Output order.** Documents are returned in the order their jobs finish. A source whose chunks fall in more than one job is returned in more than one piece, and the last piece returned ends the source. To make sure of that, the latest piece of such a source is held back until the source is known to be finished, which is when the last job holding any of its chunks ends. That piece can then be one a job returned earlier, if the last job's extractor dropped all of the source's chunks in it. Storage keyed by source id, such as `S3BasedDocs`, accepts the pieces in any order.
+  - **Extract timestamp.** The extract timestamp is taken once at the start of the run, so every piece of a source carries the same value. On the default path it is taken each time a group is returned.
+  - **Chunking runs in the main process.** Chunking and the pre-processors run on one thread. If you use a slow chunker, check that the slots are not left waiting for it.
+  - **Quota.** Slots are busy continuously, so if `extraction_num_workers × max_num_concurrent_batches` is above your Bedrock quota on in-progress and submitted batch jobs, a refusal comes sooner. Waiting for a slot works as before, and `max_quota_wait_seconds` applies.
+  - **After an interrupt.** Slots are daemon threads. A job that was running when you interrupt the run may be left half done, with its temporary files, which hold chunk text, in the batch inference directory. Delete them if you do not restart the run.
+  - **Only batch extractors.** Queue scheduling needs every component after the chunking components to be a batch extractor. Otherwise the toolkit logs a warning and uses waves.
+  - **Restarts.** The run plan records the scheduling. A restart that uses the other value is refused as a new run, because the jobs differ and earlier ones would be paid for twice. A plan written before `scheduling` existed counts as `'waves'`. A run plan is still not supported with auto-tuning. A plan whose `num_workers` or `batch_size` is not a positive whole number, or whose `num_workers` is above 512, is refused when the run starts. Finish a run with the version that started it: an older version that reads a plan with a `scheduling` it does not know ignores the field and runs in waves.
+
+To go back, set `scheduling='waves'` (or leave it out). Nothing else changes.
+
+#### Reading the utilization line
+
+The run logs one line at INFO level when it ends and every 10 minutes while it runs:
+
+```
+Batch job scheduler [slots: 6, jobs_started: [8, 8], jobs_finished: [8, 8], jobs_failed: 0, busy_seconds: 41200.0, wall_seconds: 7900.0, utilization: 0.87, quota_wait_seconds: 0.0, idle_no_work_seconds: 5100.0, idle_backpressure_seconds: 0.0]
+```
+
+  - `jobs_started` and `jobs_finished` list one count per extractor, in order.
+  - `busy_seconds` is the time slots held a job, including time spent waiting for the quota and time polling Bedrock. `utilization` is `busy_seconds / (slots × wall_seconds)`.
+  - `quota_wait_seconds` is the part of that time spent waiting for the quota to allow job creation, counted over all slots. It is counted for the whole process, so two runs in one process share the count.
+  - `idle_no_work_seconds` is slot time when no job was ready to start, for example while documents are still being chunked or at the end of the run when the last jobs finish their last stage. A high value early in a run points to chunking or to too few documents.
+  - `idle_backpressure_seconds` is slot time when a first-stage job was ready but waited for finished jobs to be taken. A high value means the code reading the results is slower than extraction.
