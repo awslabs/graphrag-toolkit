@@ -279,7 +279,9 @@ class BatchExtractorBase(BaseExtractor):
             attempt = recorded.attempt + 1 if recorded is not None else 1
 
             timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-            batch_suffix = f'{batch_index}-{uuid.uuid4().hex[:5]}'
+            # The whole id: jobs that start together share a timestamp and an index, and
+            # a name two of them share is one directory and one input file.
+            batch_suffix = f'{batch_index}-{uuid.uuid4().hex}'
             input_filename = f'{self.description.lower()}-extraction-{timestamp}-batch-{batch_suffix}.jsonl'
 
             root_dir = os.path.join(self.batch_inference_dir, timestamp, batch_suffix)
@@ -498,6 +500,7 @@ class BatchExtractorBase(BaseExtractor):
                 ) from e
 
         final_node_file_paths = []
+        extracted_node_file_paths = set()
 
         # 3 - Process results
         for results_generator in results_generators:
@@ -508,6 +511,14 @@ class BatchExtractorBase(BaseExtractor):
                 # on the way in. A read, but still a read of whatever path it names.
                 validate_id_segment(node_id, 'node_id')
                 node_file_path = join(temp_dir, f'{node_id}.json')
+
+                # A record that comes back twice is taken once. Taking it again would
+                # return the node twice.
+                if node_file_path in extracted_node_file_paths:
+                    logger.warning(f'[{self.description} batch] Ignoring a repeated result for a node [node_id: {node_id}]')
+                    continue
+                extracted_node_file_paths.add(node_file_path)
+
                 node = next(self._get_nodes_from_temp_dir([node_file_path]))
 
                 node = self._update_node(node, { node.node_id: text })
@@ -522,7 +533,8 @@ class BatchExtractorBase(BaseExtractor):
         if len(node_file_paths.keys()) > 0:
             logger.debug(f'[{self.description} batch] {len(node_file_paths.keys())} nodes without extracted data')
 
-        for node_file_path in node_file_paths.keys():
+        # A copy of the keys, because each node leaves the dict as it is handled.
+        for node_file_path in list(node_file_paths.keys()):
             node = next(self._get_nodes_from_temp_dir([node_file_path]))
             node = self._update_node(node, { node.node_id: None })
             node = self._post_process_node(node, excluded_embed_metadata_keys, excluded_llm_metadata_keys)
