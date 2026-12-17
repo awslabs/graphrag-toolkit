@@ -7,6 +7,8 @@ This module tests Neptune Analytics and Neptune Database graph store
 implementations with mocked boto3 clients.
 """
 
+import re
+
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 from graphrag_toolkit.lexical_graph.storage.graph.neptune_graph_stores import (
@@ -496,6 +498,19 @@ class TestNeptuneDatabaseFactoryEndpointHandling:
     ])
     def test_bolt_url_for(self, endpoint_url, bolt_url):
         assert bolt_url_for(endpoint_url) == bolt_url
+
+    @pytest.mark.parametrize('endpoint_url', ['https://:8182', 'host.example.com:8182'])
+    def test_bolt_url_for_without_host_raises(self, endpoint_url):
+        """An endpoint URL without a host must raise a ValueError that names the URL."""
+        with pytest.raises(ValueError, match=re.escape(endpoint_url)):
+            bolt_url_for(endpoint_url)
+
+    def test_bolt_url_for_error_omits_user_info(self):
+        """The error for an endpoint URL without a host must not contain its user info."""
+        with pytest.raises(ValueError) as e:
+            bolt_url_for('https://user:s3cret@:8182')
+        assert 's3cret' not in str(e.value)
+        assert 'https://:8182' in str(e.value)
 
 
 class TestInterceptBeforeParse:

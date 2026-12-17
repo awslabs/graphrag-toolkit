@@ -113,6 +113,8 @@ def format_id_for_neptune(id_name:str):
 def bolt_url_for(endpoint_url:str) -> str:
     """Returns the Bolt URL for an HTTPS endpoint: the same host in lower case without user info, and the same port or 443."""
     parsed = urlparse(endpoint_url)
+    if not parsed.hostname:
+        raise ValueError(f'No host in Neptune endpoint URL: {parsed._replace(netloc=parsed.netloc.rpartition("@")[2]).geturl()}')
     host = f'[{parsed.hostname}]' if ':' in parsed.hostname else parsed.hostname
     return f'bolt://{host}:{parsed.port or 443}'
 

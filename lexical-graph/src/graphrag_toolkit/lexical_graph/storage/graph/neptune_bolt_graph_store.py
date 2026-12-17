@@ -167,7 +167,7 @@ class NeptuneDatabaseBoltClient(NeptuneDatabaseClient):
 
         neo4j = _import_neo4j()
         try:
-            with self.driver.session() as session:
+            with self.driver.session(default_access_mode=neo4j.READ_ACCESS) as session:
                 return [to_https_value(dict(record.items())) for record in session.run(query, parameters)]
         except (UnsupportedBoltValue, neo4j.exceptions.BrokenRecordError) as e:
             logger.debug(f'Bolt result holds a value with no HTTPS equivalent ({e}), rerunning over HTTPS')

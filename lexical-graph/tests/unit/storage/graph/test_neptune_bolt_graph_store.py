@@ -136,6 +136,17 @@ class TestRouting:
         mock_config.session.client.return_value.execute_open_cypher_query.assert_not_called()
 
     @patch(f'{HTTPS_MODULE}.GraphRAGConfig')
+    def test_read_session_uses_read_access_mode(self, mock_config):
+        """A Bolt read must open its session in read mode."""
+        import neo4j
+        store = _bolt_store()
+        driver, _ = _with_driver(store)
+
+        store.execute_query('MATCH (n) RETURN n.v AS v')
+
+        driver.session.assert_called_once_with(default_access_mode=neo4j.READ_ACCESS)
+
+    @patch(f'{HTTPS_MODULE}.GraphRAGConfig')
     def test_write_goes_over_https(self, mock_config):
         """A write must run over HTTPS and not open a Bolt session."""
         https = mock_config.session.client.return_value
