@@ -28,7 +28,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract.batch_extractor_base import
 from graphrag_toolkit.lexical_graph.indexing.extract.bucket_filler import BucketFiller
 from graphrag_toolkit.lexical_graph.indexing.extract.job_cutter import JobCutter
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_job_scheduler import BatchJobScheduler
-from graphrag_toolkit.lexical_graph.indexing.extract.run_plan import RunPlan, RunPlanMismatch
+from graphrag_toolkit.lexical_graph.indexing.extract.run_plan import RunPlan, RunPlanMismatch, RECORDED_AS_WHEN_ABSENT
 from graphrag_toolkit.lexical_graph.indexing.extract.run_store import RunRecordError
 from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import BEDROCK_MIN_BATCH_SIZE, BEDROCK_MAX_BATCH_SIZE, take_quota_wait_seconds
 from graphrag_toolkit.lexical_graph.utils import llm_concurrency
@@ -50,6 +50,12 @@ logger = logging.getLogger(__name__)
 # max_num_concurrent_batches slots, and each slot can hold a paid batch job, so a
 # plan asking for more workers than this was not written by a run of this library.
 MAX_PLAN_WORKERS = 512
+
+# The most source documents a run plan may name for one group on the queue path.
+# The group is held in memory while it is chunked, so this bounds what an altered
+# plan can ask for. It is 100 times the 1,000 the batch extraction guide uses as
+# its example, and a run that needs more is refused before it writes its plan.
+MAX_PLAN_BATCH_SIZE = 100_000
 
 
 def _document_id(source_document:SourceDocument) -> str:
@@ -80,7 +86,7 @@ def _checked_plan_sizes(plan:RunPlan) -> RunPlan:
     thread per slot from what it says, so a damaged or altered plan is refused
     before any thread starts.
     """
-    for name, limit in (('num_workers', MAX_PLAN_WORKERS), ('batch_size', None)):
+    for name, limit in (('num_workers', MAX_PLAN_WORKERS), ('batch_size', MAX_PLAN_BATCH_SIZE)):
         value = getattr(plan, name)
         if isinstance(value, bool) or not isinstance(value, int) or value < 1 or (limit and value > limit):
             raise RunRecordError(
@@ -468,13 +474,16 @@ class ExtractionPipeline():
 
     def _resolve_scheduling(self) -> str:
         """
-        'queue' when the batch config asks for it and every component from the
-        first extractor on is a batch extractor, otherwise 'waves'.
+        'queue' when every component from the first extractor on is a batch
+        extractor, otherwise 'waves'. A batch config that sets scheduling to
+        'waves' gets waves. With no setting, a pipeline that cannot queue falls
+        back to waves quietly; with 'queue' set, it warns.
 
         The queue path runs each extractor as a stage of its own, so a
         component of another kind in the tail has no stage to run in.
         """
-        if self._batch_config is None or getattr(self._batch_config, 'scheduling', None) != 'queue':
+        requested = getattr(self._batch_config, 'scheduling', None)
+        if self._batch_config is None or requested == 'waves':
             return 'waves'
 
         _, extractor_transforms = self._split_transformations()
@@ -483,10 +492,11 @@ class ExtractionPipeline():
         ):
             return 'queue'
 
-        logger.warning(
-            'Queue scheduling needs every component after the chunking components to be a batch '
-            'extractor. Using wave scheduling instead.'
-        )
+        if requested == 'queue':
+            logger.warning(
+                'Queue scheduling needs every component after the chunking components to be a batch '
+                'extractor. Using wave scheduling instead.'
+            )
         return 'waves'
 
     @staticmethod
@@ -629,6 +639,8 @@ class ExtractionPipeline():
         ]
         job_sizes = {extractor.batch_config.max_batch_size for extractor in batch_extractors}
 
+        self._adopt_recorded_waves()
+
         offered = RunPlan(
             run_id=self.run_id,
             document_ids=[_document_id(source_document) for source_document in source_documents],
@@ -656,6 +668,20 @@ class ExtractionPipeline():
                     extractor.batch_config = replace(extractor.batch_config, max_batch_size=plan.max_batch_size)
 
         return _in_plan_order(source_documents, plan.document_ids), plan
+
+    def _adopt_recorded_waves(self):
+        """
+        A run that started in waves (a plan without the field counts as waves)
+        continues in waves when scheduling was left at its default. An explicit
+        'queue' is not changed, so the plan check refuses it.
+        """
+        if self._scheduling != 'queue' or getattr(self._batch_config, 'scheduling', None) is not None:
+            return
+
+        recorded = self.run_plan_store.read(self.run_id, GraphRAGConfig.s3)
+        if recorded is not None and (recorded.scheduling or RECORDED_AS_WHEN_ABSENT['scheduling']) == 'waves':
+            logger.info(f'Continuing in waves, as this run started [run_id: {self.run_id}]')
+            self._scheduling = 'waves'
 
     def _extract_fixed_batch(self, inputs: Iterable[SourceType], plan:Optional[RunPlan]=None):
         """
@@ -1027,10 +1053,6 @@ class ExtractionPipeline():
         until the source is known to be finished, so that it can carry the end
         marker even when the last job to finish holds none of the source's chunks.
 
-        shortcut: chunking and the pre-processors run on the calling thread, one
-        group at a time; move them to a feeder thread if a chunker is slower than
-        the slots.
-
         Args:
             inputs (Iterable[SourceType]): An iterable of input source types.
             plan (Optional[RunPlan]): The plan a restartable run follows. It
@@ -1051,15 +1073,16 @@ class ExtractionPipeline():
         chunking_transforms, extractor_transforms = self._split_transformations()
         extractors = [self._unwrap_component(c) for c in extractor_transforms]
 
-        batch_config = self._batch_config
         if plan:
             _checked_plan_sizes(plan)
         num_workers = plan.num_workers if plan else self.num_workers
         batch_size = 1 if self._auto_tune else (plan.batch_size if plan else self.batch_size)
-        # The stages may be set to different job sizes. The smallest keeps a job
-        # within every stage, so no stage splits it over more slots than it holds.
+        # The stages may be set to different job sizes and concurrency limits. The
+        # smallest of each keeps a job within every stage, so no stage splits it
+        # over more slots than it holds or runs more jobs at once than it allows.
         max_batch_size = min(e.batch_config.max_batch_size for e in extractors)
-        num_slots = num_workers if self._auto_tune else num_workers * max(1, batch_config.max_num_concurrent_batches)
+        max_concurrent = min(e.batch_config.max_num_concurrent_batches for e in extractors)
+        num_slots = num_workers if self._auto_tune else num_workers * max(1, max_concurrent)
         run_timestamp = self.extract_timestamp or int(time.time() * 1000)
 
         # Chunks fed in for each source and not yet through the last stage. Counted

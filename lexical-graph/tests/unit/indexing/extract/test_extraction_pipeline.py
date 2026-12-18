@@ -9,6 +9,7 @@ import threading
 import time
 
 import pytest
+from botocore.exceptions import ClientError
 from unittest.mock import MagicMock, Mock, PropertyMock, patch
 from llama_index.core.extractors.interface import BaseExtractor
 from llama_index.core.schema import Document, NodeRelationship, RelatedNodeInfo, TextNode
@@ -16,15 +17,17 @@ from graphrag_toolkit.lexical_graph.indexing.extract.extraction_pipeline import 
     PassThroughDecorator,
     ExtractionPipeline,
     _document_id,
+    MAX_PLAN_BATCH_SIZE,
     _in_plan_order,
     _json_carriable,
 )
-from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph import BatchJobError, TenantId
 from graphrag_toolkit.lexical_graph.indexing.build.checkpoint import CheckpointFilter
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_config import BatchConfig
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_extractor_base import BatchExtractorBase
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_job_scheduler import BatchJobScheduler
-from graphrag_toolkit.lexical_graph.indexing.extract.run_plan import RunPlan, RunPlanMismatch
+from graphrag_toolkit.lexical_graph.indexing.extract.run_manifest import COMPLETE, SUBMITTED
+from graphrag_toolkit.lexical_graph.indexing.extract.run_plan import RunPlan, RunPlanMismatch, RunPlanStore
 from graphrag_toolkit.lexical_graph.indexing.extract.run_store import RunRecordError
 from graphrag_toolkit.lexical_graph.indexing.utils import batch_inference_utils
 from graphrag_toolkit.lexical_graph.indexing.extract.source_doc_parser import SourceDocParser
@@ -677,7 +680,7 @@ class TestQueueScheduling:
 
     @staticmethod
     def _stage(tmp_path, name, log, before=None, drop=None, fail=None, scheduling='queue',
-               auto_tune=False, max_batch_size=100):
+               auto_tune=False, max_batch_size=100, max_concurrent=2):
         llm = Mock(spec=LLMCache)
         llm.llm = Mock(_get_all_kwargs=lambda: {})
         llm.model = 'anthropic.claude-x'
@@ -696,7 +699,7 @@ class TestQueueScheduling:
         return Stage(
             batch_config=BatchConfig(
                 role_arn='arn:role', region='us-east-1', bucket_name='b',
-                max_batch_size=max_batch_size, max_num_concurrent_batches=2,
+                max_batch_size=max_batch_size, max_num_concurrent_batches=max_concurrent,
                 scheduling=scheduling, auto_tune=auto_tune,
             ),
             llm=llm,
@@ -726,7 +729,20 @@ class TestQueueScheduling:
         pipeline = self._pipeline(stages)
         return list(pipeline.extract(self._chunks(chunk_counts))), log
 
-    def test_waves_stay_the_default(self, tmp_path):
+    @pytest.mark.parametrize('auto_tune', [False, True])
+    def test_queue_is_the_default(self, tmp_path, auto_tune):
+        pipeline = self._pipeline([self._stage(tmp_path, 'first', [], scheduling=None, auto_tune=auto_tune)])
+
+        with patch.object(pipeline, '_extract_fixed_batch', return_value=iter([])) as fixed, \
+                patch.object(pipeline, '_extract_auto_tuned', return_value=iter([])) as tuned, \
+                patch.object(pipeline, '_extract_queued', return_value=iter([])) as queued:
+            list(pipeline.extract([Document(text='d')]))
+
+        queued.assert_called_once()
+        fixed.assert_not_called()
+        tuned.assert_not_called()
+
+    def test_waves_are_used_when_asked_for(self, tmp_path):
         pipeline = self._pipeline([self._stage(tmp_path, 'first', [], scheduling='waves')])
 
         with patch.object(pipeline, '_extract_fixed_batch', return_value=iter([])) as fixed, \
@@ -757,6 +773,15 @@ class TestQueueScheduling:
 
         assert pipeline._scheduling == 'waves'
         assert 'Using wave scheduling instead' in caplog.text
+
+    def test_an_extractor_that_is_not_a_batch_extractor_leaves_the_default_on_waves_quietly(self, tmp_path, caplog):
+        components = [self._stage(tmp_path, 'first', [], scheduling=None), _PlainExtractor()]
+
+        with caplog.at_level('WARNING'):
+            pipeline = self._pipeline(components)
+
+        assert pipeline._scheduling == 'waves'
+        assert 'wave scheduling' not in caplog.text
 
     def test_a_pipeline_with_no_extractor_stays_on_waves(self):
         assert self._pipeline([])._scheduling == 'waves'
@@ -796,6 +821,20 @@ class TestQueueScheduling:
 
         assert store.resolve.call_args.args[0].scheduling == expected
 
+    def test_the_plan_records_the_resolved_default(self, tmp_path):
+        for components, expected in [
+            ([self._stage(tmp_path, 'first', [], scheduling=None)], 'queue'),
+            ([self._stage(tmp_path, 'first', [], scheduling=None), _PlainExtractor()], 'waves'),
+        ]:
+            store = MagicMock()
+            store.resolve.side_effect = lambda plan: plan
+            store.read.return_value = None
+            pipeline = self._pipeline(components, run_id='run-1', run_plan_store=store)
+
+            pipeline._follow_run_plan([Document(text='d', id_='doc-1')])
+
+            assert store.resolve.call_args.args[0].scheduling == expected
+
     @pytest.mark.parametrize('scheduling, refused', [('queue', True), ('waves', False)])
     def test_a_queue_plan_with_unusable_sizes_is_refused_before_it_is_written(self, tmp_path, scheduling, refused):
         store = MagicMock()
@@ -812,6 +851,93 @@ class TestQueueScheduling:
         else:
             pipeline._follow_run_plan([Document(text='d', id_='doc-1')])
             store.resolve.assert_called_once()
+
+    def test_a_queue_plan_with_a_huge_batch_size_is_refused_before_it_is_written(self, tmp_path):
+        store = MagicMock()
+        pipeline = self._pipeline([self._stage(tmp_path, 'first', [])], run_id='run-1', run_plan_store=store)
+        pipeline.batch_size = MAX_PLAN_BATCH_SIZE + 1
+
+        with pytest.raises(RunRecordError, match='batch_size'):
+            pipeline._follow_run_plan([Document(text='d', id_='doc-1')])
+
+        store.resolve.assert_not_called()
+
+    @staticmethod
+    def _bucket():
+        """An S3 client that keeps what is put in it, as the plan store reads and writes it."""
+        kept = {}
+        s3 = MagicMock()
+
+        def get_object(Bucket, Key):
+            if Key not in kept:
+                raise ClientError({'Error': {'Code': 'NoSuchKey'}}, 'GetObject')
+            return {'Body': MagicMock(read=lambda: kept[Key])}
+
+        s3.get_object.side_effect = get_object
+        s3.put_object.side_effect = lambda **kw: kept.__setitem__(kw['Key'], kw['Body'])
+        s3.kept = kept
+        return s3
+
+    @pytest.mark.parametrize('field, value, refusal', [
+        ('num_workers', 10 ** 6, RunRecordError),
+        ('batch_size', 10 ** 9, RunPlanMismatch),
+    ])
+    def test_a_plan_altered_in_storage_is_refused_before_any_slot_starts(self, tmp_path, field, value, refusal):
+        s3 = self._bucket()
+        store = RunPlanStore(bucket_name='b', key_prefix='p', collection_id='c')
+        documents = [Document(text='d', id_='doc-1')]
+        first = self._pipeline([self._stage(tmp_path, 'first', [])], run_id='run-1', run_plan_store=store)
+        restart = self._pipeline([self._stage(tmp_path, 'first', [])], run_id='run-1', run_plan_store=store)
+
+        with patch(f'{PIPELINE}.BatchJobScheduler') as scheduler, \
+                patch(f'{PIPELINE}.GraphRAGConfig', Mock(s3=s3, get_config_snapshot=lambda: {})), \
+                patch('graphrag_toolkit.lexical_graph.indexing.extract.run_plan.GraphRAGConfig', Mock(s3=s3)):
+            scheduler.return_value.run.return_value = (job for job in [])
+            list(first.extract(documents))
+            assert scheduler.call_count == 1, 'the run that wrote the plan ran'
+
+            key = 'p/c/_runs/run-1/plan.json'
+            plan = json.loads(s3.kept[key])
+            plan[field] = value
+            s3.kept[key] = json.dumps(plan).encode('UTF-8')
+
+            with pytest.raises(refusal, match=field):
+                list(restart.extract(documents))
+
+        assert scheduler.call_count == 1, 'the restart started no slot'
+
+    def _follow_an_old_plan(self, tmp_path, restart_scheduling, **plan_edits):
+        """Start a run in waves, drop the scheduling field from its stored plan, and follow it on a restart."""
+        s3 = self._bucket()
+        store = RunPlanStore(bucket_name='b', key_prefix='p', collection_id='c')
+        documents = [Document(text='d', id_='doc-1')]
+        first = self._pipeline(
+            [self._stage(tmp_path, 'first', [], scheduling='waves')], run_id='run-1', run_plan_store=store
+        )
+        restart = self._pipeline(
+            [self._stage(tmp_path, 'first', [], scheduling=restart_scheduling)], run_id='run-1', run_plan_store=store
+        )
+
+        with patch(f'{PIPELINE}.GraphRAGConfig', Mock(s3=s3, get_config_snapshot=lambda: {})), \
+                patch('graphrag_toolkit.lexical_graph.indexing.extract.run_plan.GraphRAGConfig', Mock(s3=s3)):
+            first._follow_run_plan(documents)
+            key = 'p/c/_runs/run-1/plan.json'
+            plan = json.loads(s3.kept[key])
+            del plan['scheduling']
+            s3.kept[key] = json.dumps(plan).encode('UTF-8')
+
+            restart._follow_run_plan(documents)
+
+        return restart
+
+    def test_a_run_that_started_before_scheduling_was_recorded_continues_in_waves_under_the_default(self, tmp_path):
+        restart = self._follow_an_old_plan(tmp_path, restart_scheduling=None)
+
+        assert restart._scheduling == 'waves'
+
+    def test_a_run_that_started_before_scheduling_was_recorded_refuses_queue_when_it_is_asked_for(self, tmp_path):
+        with pytest.raises(RunPlanMismatch, match='scheduling'):
+            self._follow_an_old_plan(tmp_path, restart_scheduling='queue')
 
     def test_every_chunk_goes_through_every_stage_once(self, tmp_path):
         documents, log = self._run(tmp_path, [150, 120, 90, 60])
@@ -913,6 +1039,19 @@ class TestQueueScheduling:
 
         assert scheduler.call_args.kwargs['num_slots'] == expected
 
+    def test_slots_follow_the_stage_that_allows_the_fewest_concurrent_jobs(self, tmp_path):
+        stages = [
+            self._stage(tmp_path, 'first', [], max_concurrent=4),
+            self._stage(tmp_path, 'second', [], max_concurrent=1),
+        ]
+        pipeline = self._pipeline(stages)
+
+        with patch(f'{PIPELINE}.BatchJobScheduler') as scheduler:
+            scheduler.return_value.run.return_value = (job for job in [])
+            list(pipeline.extract(self._chunks([10])))
+
+        assert scheduler.call_args.kwargs['num_slots'] == 2
+
     def test_documents_are_prepared_in_groups_of_batch_size(self, tmp_path):
         spy = _GroupSpy()
         spy.sizes = []
@@ -961,6 +1100,7 @@ class TestQueueScheduling:
     @pytest.mark.parametrize('field, value', [
         ('num_workers', 0), ('num_workers', -2), ('num_workers', '8'), ('num_workers', True),
         ('num_workers', 10 ** 6), ('batch_size', 0), ('batch_size', None),
+        ('batch_size', MAX_PLAN_BATCH_SIZE + 1), ('batch_size', 10 ** 9),
         ('num_workers', 0), ('num_workers', -1), ('num_workers', 513), ('num_workers', '4'),
         ('num_workers', None), ('num_workers', 2.0), ('batch_size', -1), ('batch_size', '4'),
         ('batch_size', True), ('batch_size', 1.5),
@@ -976,7 +1116,7 @@ class TestQueueScheduling:
 
         scheduler.assert_not_called()
 
-    @pytest.mark.parametrize('num_workers, batch_size', [(1, 1), (512, 1), (2, 10 ** 6)])
+    @pytest.mark.parametrize('num_workers, batch_size', [(1, 1), (512, 1), (2, MAX_PLAN_BATCH_SIZE)])
     def test_a_plan_at_the_edge_of_the_usable_sizes_is_followed(self, tmp_path, num_workers, batch_size):
         pipeline = self._pipeline([self._stage(tmp_path, 'first', [])])
         plan = RunPlan(run_id='run-1', document_ids=[], num_workers=num_workers, batch_size=batch_size)
@@ -1139,6 +1279,114 @@ class TestQueueScheduling:
 
 
 BATCH_EXTRACTOR_MODULE = 'graphrag_toolkit.lexical_graph.indexing.extract.batch_extractor_base'
+
+
+class _RecordingStage(_BatchExtractor):
+    """A batch extractor that runs the real batch path: input files, manifest records, recovery."""
+
+    def _get_json(self, node, llm, inference_parameters):
+        return {'recordId': node.node_id, 'modelInput': {}}
+
+
+class TestAQueueRunThatFailsPartwayIsRestarted:
+    """
+    A run fails after one of its two jobs has completed. The same run id then
+    finds that job's output through the manifest and submits only the other.
+    """
+
+    class _Manifest:
+        run_id = 'run-1'
+
+        def __init__(self):
+            self.records = {}
+
+        def read(self, partition, s3_client):
+            return self.records.get(partition)
+
+        def write(self, record, s3_client):
+            self.records[record.partition_id] = record
+
+        def merge_rollup(self, s3_client):
+            pass
+
+    def _run(self, tmp_path, cloud, plan_store, fail_after):
+        """
+        One run of two 100-chunk jobs. Returns the extracted chunk texts and the jobs submitted.
+        cloud holds what Bedrock and S3 keep between runs: each job's output and status.
+        """
+        MODULE = 'graphrag_toolkit.lexical_graph.indexing.extract.batch_extractor_base'
+        lock = threading.Lock()
+        submitted = []
+        outputs, statuses = cloud['outputs'], cloud['statuses']
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, batch_config, input_key, *args,
+                   on_submitted=None, job_name=None, **kwargs):
+            input_filename = os.path.basename(input_key)
+            [input_path] = [
+                os.path.join(root, input_filename)
+                for root, _, names in os.walk(tmp_path) if input_filename in names
+            ]
+            with open(input_path) as f:
+                outputs[input_filename] = [(json.loads(line)['recordId'], 'extracted') for line in f]
+            arn = f'arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/{batch_suffix[:8]}'
+            on_submitted(arn, job_name)
+            with lock:
+                submitted.append(input_filename)
+                failed = fail_after is not None and len(submitted) > fail_after
+            statuses[arn] = 'Failed' if failed else 'Completed'
+            if failed:
+                raise RuntimeError('job failed')
+
+        bedrock = Mock()
+        bedrock.get_model_invocation_job.side_effect = lambda jobIdentifier: {'status': statuses[jobIdentifier]}
+        stage = _RecordingStage(
+            batch_config=BatchConfig(
+                role_arn='arn:role', region='us-east-1', bucket_name='b',
+                max_batch_size=100, max_num_concurrent_batches=2, scheduling='queue',
+            ),
+            llm=Mock(spec=LLMCache, llm=Mock(_get_all_kwargs=lambda: {}), model='anthropic.claude-x'),
+            prompt_template='{text}',
+            batch_inference_dir=str(tmp_path),
+            description='topic',
+        )
+        with patch(f'{PIPELINE}.multiprocessing.cpu_count', return_value=8):
+            pipeline = ExtractionPipeline(
+                components=[stage], num_workers=2, batch_size=3, run_id='run-1', run_plan_store=plan_store
+            )
+        documents = TestQueueScheduling._chunks([100, 100])
+
+        with (
+            patch(f'{PIPELINE}.GraphRAGConfig'),
+            patch(f'{MODULE}.GraphRAGConfig', Mock(bedrock=bedrock)),
+            patch(f'{MODULE}.create_and_run_batch_job', side_effect=submit),
+            patch(f'{MODULE}.download_output_files'),
+            patch(f'{MODULE}.process_batch_output_sync', side_effect=lambda d, name, llm, **kw: outputs[name]),
+        ):
+            extracted = [n.text for d in pipeline.extract(documents) for n in d.nodes]
+
+        return extracted, submitted
+
+    def test_the_completed_job_comes_from_the_manifest_and_is_not_submitted_again(self, tmp_path):
+        manifest = self._Manifest()
+        cloud = {'outputs': {}, 'statuses': {}}
+        recorded = {}
+        plan_store = MagicMock()
+        plan_store.manifest_store.return_value = manifest
+        plan_store.resolve.side_effect = lambda plan: recorded.setdefault('plan', plan)
+
+        with pytest.raises(BatchJobError, match='job failed'):
+            self._run(tmp_path, cloud, plan_store, fail_after=1)
+
+        assert sorted(r.state for r in manifest.records.values()) == [COMPLETE, SUBMITTED]
+        completed = [r for r in manifest.records.values() if r.state == COMPLETE]
+        [first_input] = [r.input_filename for r in completed]
+
+        extracted, submitted = self._run(tmp_path, cloud, plan_store, fail_after=None)
+
+        assert len(submitted) == 1 and submitted != [first_input], 'only the job that did not complete is submitted'
+        assert sorted(extracted) == sorted(n.text for n in TestQueueScheduling._chunks([100, 100]))
+        assert {r.state for r in manifest.records.values()} == {COMPLETE}
+        assert completed[0].attempt == 1 and manifest.records[completed[0].partition_id].attempt == 1
 
 
 class TestQueueSchedulingEndsEverySource:

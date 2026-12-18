@@ -46,19 +46,11 @@ class BatchConfig:
             creation is retried about once a minute until a job slot frees up
             or this time passes. 0 fails on the first refusal. Default is 3600
             (60 minutes).
-        scheduling (str): How jobs are scheduled. 'waves' (the default) takes
-            a group of documents, runs its jobs on num_workers processes, and
-            starts the next group when all have finished. 'queue' cuts jobs
-            from the stream of chunks and runs each one on a free slot, with
-            no group or round to wait for. A slot is a thread, and there are
-            num_workers x max_num_concurrent_batches of them (num_workers
-            under auto-tuning). A job passes from each batch extractor to the
-            next as soon as it finishes. Documents are then returned in the
-            order jobs finish, and the extract timestamp is taken once per
-            run. 'queue' applies only when every component after chunking is
-            a batch extractor, and otherwise a warning is logged and 'waves'
-            is used. A run plan records the value, and a restart under the
-            other value is refused. Set 'waves' to go back.
+        scheduling (Optional[str]): 'queue' runs each job on the next free slot
+            and returns documents in the order jobs finish. 'waves' runs a group
+            of documents, then starts the next group when all its jobs have
+            finished. The default, None, is 'queue' when the pipeline allows it
+            and 'waves' otherwise. See the batch extraction guide.
     """
     role_arn:str
     region:str
@@ -72,7 +64,7 @@ class BatchConfig:
     delete_on_success:bool=True
     auto_tune:bool=False
     max_quota_wait_seconds:int=3600
-    scheduling:str='waves'
+    scheduling:Optional[str]=None
 
     def __post_init__(self):
         # Imported lazily to avoid a circular import: batch_inference_utils
@@ -92,7 +84,7 @@ class BatchConfig:
                 f'max_batch_size ({self.max_batch_size}) is larger than the '
                 f'maximum allowed by Bedrock ({BEDROCK_MAX_BATCH_SIZE})'
             )
-        if self.scheduling not in SCHEDULING_MODES:
+        if self.scheduling is not None and self.scheduling not in SCHEDULING_MODES:
             raise ValueError(
                 f'scheduling ({self.scheduling!r}) must be one of {list(SCHEDULING_MODES)}'
             )

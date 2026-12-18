@@ -319,9 +319,15 @@ class TestBatchConfigQuotaWait:
                 max_quota_wait_seconds=-1
             )
 
-    def test_scheduling_defaults_to_waves(self):
-        """Verify scheduling is wave scheduling unless queue scheduling is asked for."""
+    def test_scheduling_is_left_unset_by_default(self):
+        """Verify scheduling is None by default, so the pipeline can tell a default from a choice."""
         config = BatchConfig(role_arn="arn", region="us-east-1", bucket_name="test-bucket")
+
+        assert config.scheduling is None
+
+    def test_scheduling_accepts_waves(self):
+        """Verify scheduling accepts 'waves'."""
+        config = BatchConfig(role_arn="arn", region="us-east-1", bucket_name="test-bucket", scheduling="waves")
 
         assert config.scheduling == "waves"
 
@@ -340,7 +346,7 @@ class TestBatchConfigQuotaWait:
 class TestBatchConfigScheduling:
     """Tests for the scheduling setting."""
 
-    @pytest.mark.parametrize("scheduling", ["Queue", "QUEUE", "Waves", " queue", "queue ", "", None, 1, ["queue"]])
+    @pytest.mark.parametrize("scheduling", ["Queue", "QUEUE", "Waves", " queue", "queue ", "", 1, ["queue"]])
     def test_scheduling_is_matched_exactly(self, scheduling):
         """Verify only the exact strings 'waves' and 'queue' are accepted."""
         with pytest.raises(ValueError, match="scheduling"):
