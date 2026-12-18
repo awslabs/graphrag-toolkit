@@ -4,6 +4,8 @@
 from dataclasses import dataclass, field
 from typing import Optional, List
 
+SCHEDULING_MODES = ('waves', 'queue')
+
 @dataclass
 class BatchConfig:
     """
@@ -26,7 +28,9 @@ class BatchConfig:
             configuration of the batch processing.
         security_group_ids (List[str]): List of security group IDs applied to the
             batch processing tasks.
-        max_batch_size (int): Maximum size of a single batch. Default is 25000.
+        max_batch_size (int): Maximum number of records (chunks) in a single
+            batch job. Default is 3000. Smaller jobs run for less of
+            Bedrock's default 24-hour job window.
         max_num_concurrent_batches (int): Maximum number of concurrent batches
             allowed. Default is 3.
         auto_tune (bool): When True, enables auto-tuning batch extraction. The
@@ -36,6 +40,17 @@ class BatchConfig:
             across them). Under auto-tuning the user only needs to specify
             num_workers and max_batch_size; batch_size becomes a derived value.
             Default is False (fixed batch_size behavior).
+        max_quota_wait_seconds (int): How long to keep retrying the creation
+            of a batch job that Bedrock refuses because the quota on
+            in-progress and submitted batch inference jobs is full. The
+            creation is retried about once a minute until a job slot frees up
+            or this time passes. 0 fails on the first refusal. Default is 3600
+            (60 minutes).
+        scheduling (Optional[str]): 'queue' runs each job on the next free slot
+            and returns documents in the order jobs finish. 'waves' runs a group
+            of documents, then starts the next group when all its jobs have
+            finished. The default, None, is 'queue' when the pipeline allows it
+            and 'waves' otherwise. See the batch extraction guide.
     """
     role_arn:str
     region:str
@@ -44,10 +59,12 @@ class BatchConfig:
     s3_encryption_key_id:Optional[str]=None
     subnet_ids:List[str] = field(default_factory=list)
     security_group_ids:List[str] = field(default_factory=list)
-    max_batch_size:int=25000
+    max_batch_size:int=3000
     max_num_concurrent_batches:int=3
     delete_on_success:bool=True
     auto_tune:bool=False
+    max_quota_wait_seconds:int=3600
+    scheduling:Optional[str]=None
 
     def __post_init__(self):
         # Imported lazily to avoid a circular import: batch_inference_utils
@@ -66,4 +83,13 @@ class BatchConfig:
             raise ValueError(
                 f'max_batch_size ({self.max_batch_size}) is larger than the '
                 f'maximum allowed by Bedrock ({BEDROCK_MAX_BATCH_SIZE})'
+            )
+        if self.scheduling is not None and self.scheduling not in SCHEDULING_MODES:
+            raise ValueError(
+                f'scheduling ({self.scheduling!r}) must be one of {list(SCHEDULING_MODES)}'
+            )
+        if self.max_quota_wait_seconds < 0:
+            raise ValueError(
+                f'max_quota_wait_seconds ({self.max_quota_wait_seconds}) '
+                f'cannot be negative'
             )

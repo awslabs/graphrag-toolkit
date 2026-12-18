@@ -50,8 +50,8 @@ class EntityContextProvider():
 
                 cypher = f"""
                 // get next level in tree
-                MATCH (entity:`__Entity__`)-[:`__RELATION__`]->(other)
-                      -[r:`__SUBJECT__`|`__OBJECT__`]->()
+                MATCH (entity:`__Entity__`)-[:`__RELATION__`]->(other:`__Entity__`)
+                      -[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)
                 WHERE  {self.graph_store.node_id('entity.entityId')} IN $entityIds
                 AND NOT {self.graph_store.node_id('other.entityId')} IN $excludeEntityIds
                 AND other.class <> '__Local_Entity__'
@@ -125,7 +125,7 @@ class EntityContextProvider():
 
         cypher = f"""
         // expand entities: score entities by number of relations
-        MATCH (entity:`__Entity__`)-[r:`__SUBJECT__`|`__OBJECT__`]->()
+        MATCH (entity:`__Entity__`)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)
         WHERE {self.graph_store.node_id('entity.entityId')} IN $entityIds
         WITH entity, count(r) AS score
         RETURN {{

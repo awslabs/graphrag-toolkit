@@ -96,10 +96,10 @@ class TopicBasedSearch(TraversalBasedBaseRetriever):
         """
 
         cypher = f'''// topic-based graph search                                  
-        MATCH (f)-[:`__SUPPORTS__`]->()-[:`__BELONGS_TO__`]->(tt:`__Topic__`)
+        MATCH (tt:`__Topic__`)<-[:`__BELONGS_TO__`]-(:`__Statement__`)<-[:`__SUPPORTS__`]-(f:`__Fact__`)
         WHERE {self.graph_store.node_id("tt.topicId")} = $topicId
         WITH f LIMIT $statementLimit
-        MATCH (f)-[:`__SUPPORTS__`]->(l)
+        MATCH (f)-[:`__SUPPORTS__`]->(l:`__Statement__`)
         RETURN DISTINCT {self.graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit
         '''
                             

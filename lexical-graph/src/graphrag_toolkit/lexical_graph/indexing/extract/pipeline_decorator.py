@@ -2,13 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import abc
-import six
 from typing import Iterable
 
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument
 
-@six.add_metaclass(abc.ABCMeta)
-class PipelineDecorator():
+class PipelineDecorator(abc.ABC):
     """
     Abstract base class for defining pipeline decorators.
 

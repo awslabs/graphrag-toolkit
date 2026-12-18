@@ -95,7 +95,7 @@ class ChunkBasedSemanticSearch(TraversalBasedBaseRetriever):
 
 
         cypher = f'''// chunk-based semantic graph search                                  
-        MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
+        MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)
         WHERE {self.graph_store.node_id("c.chunkId")} = $chunkId
         RETURN DISTINCT {self.graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit
         '''

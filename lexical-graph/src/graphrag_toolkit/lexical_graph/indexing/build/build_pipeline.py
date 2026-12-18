@@ -13,7 +13,7 @@ from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.metadata import SourceMetadataFormatter, DefaultSourceMetadataFormatter
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler, IdGenerator
 from graphrag_toolkit.lexical_graph.indexing.constants import COMPLEMENT_PLACEMENTS, TYPED_PROPERTY_PLACEMENTS
-from graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils import run_pipeline
+from graphrag_toolkit.lexical_graph.indexing.utils.pipeline_utils import run_pipeline, spawn_worker_pool
 from graphrag_toolkit.lexical_graph.indexing.model import SourceType, SourceDocument, source_documents_from_source_types
 from graphrag_toolkit.lexical_graph.indexing.build.node_builder import NodeBuilder
 from graphrag_toolkit.lexical_graph.indexing.build.checkpoint import Checkpoint, CheckpointWriter
@@ -27,6 +27,12 @@ from llama_index.core.ingestion import IngestionPipeline
 from llama_index.core.schema import TransformComponent, BaseNode
 
 logger = logging.getLogger(__name__)
+
+# A build worker is replaced after this many jobs (Python 3.11+). Each batch
+# gives a worker about one job, so a worker serves about this many batches:
+# memory it holds is released at least that often, and the run still starts
+# workers ten times less often than a pool per batch did.
+BUILD_WORKER_MAX_TASKS = 10
 
 class NodeFilter(TransformComponent):
       
@@ -339,47 +345,64 @@ class BuildPipeline():
 
         total_batches = math.ceil(len(inputs) / self.batch_size) if hasattr(inputs, '__len__') else None
 
-        for batch_num, source_documents in enumerate(iter_batch(input_source_documents, self.batch_size), 1):
+        # One pool for the whole run: each worker is a spawned interpreter that
+        # imports the package on start-up, which a pool per batch paid again on
+        # every batch. The pool is created with the first batch, so an empty run
+        # starts no workers.
+        pool = None
 
-            build_timestamp = int(time.time() * 1000)
+        try:
+            for batch_num, source_documents in enumerate(iter_batch(input_source_documents, self.batch_size), 1):
 
-            num_source_docs_per_batch = math.ceil(len(source_documents)/self.num_workers)
-            source_doc_batches = iter_batch(source_documents, num_source_docs_per_batch)
+                build_timestamp = int(time.time() * 1000)
 
-            node_batches:List[List[BaseNode]] = self._to_node_batches(source_doc_batches, build_timestamp)
+                if pool is None and self.num_workers > 1:
+                    pool = spawn_worker_pool(self.num_workers, max_tasks_per_child=BUILD_WORKER_MAX_TASKS)
 
-            batch_label = f'{batch_num}/{total_batches}' if total_batches else f'{batch_num}'
-            logger.info(f'Running build pipeline [batch: {batch_label}, batch_size: {self.batch_size}, num_workers: {self.num_workers}, job_sizes: {[len(b) for b in node_batches]}, batch_writes_enabled: {self.batch_writes_enabled}, batch_write_size: {self.batch_write_size}]')
+                num_source_docs_per_batch = math.ceil(len(source_documents)/self.num_workers)
+                source_doc_batches = iter_batch(source_documents, num_source_docs_per_batch)
 
-            output_nodes = run_pipeline(
-                self.inner_pipeline,
-                node_batches,
-                num_workers=self.num_workers,
-                batch_writes_enabled=self.batch_writes_enabled,
-                batch_size=self.batch_size,
-                batch_write_size=self.batch_write_size,
-                include_domain_labels=self.include_domain_labels,
-                include_local_entities=self.include_local_entities,
-                typed_properties=self.typed_properties,
-                versioning_timestamp=build_timestamp,
-                **self.pipeline_kwargs
-            )
+                node_batches:List[List[BaseNode]] = self._to_node_batches(source_doc_batches, build_timestamp)
 
-            for node in output_nodes:
-                yield node
+                batch_label = f'{batch_num}/{total_batches}' if total_batches else f'{batch_num}'
+                logger.info(f'Running build pipeline [batch: {batch_label}, batch_size: {self.batch_size}, num_workers: {self.num_workers}, job_sizes: {[len(b) for b in node_batches]}, batch_writes_enabled: {self.batch_writes_enabled}, batch_write_size: {self.batch_write_size}]')
 
-            # TODO: Chunk-level reporting is batched at document boundaries.
-            # All chunks for a document are reported at once when the batch completes,
-            # not as each chunk finishes within a worker process. A future improvement
-            # could use multiprocessing-safe mechanisms for true per-chunk progress.
-            if self.progress_monitor:
-                try:
-                    num_docs = len(source_documents)
-                    num_chunks = sum(len(sd.nodes) for sd in source_documents)
-                    self.progress_monitor.increment_graph_processed_documents(num_docs)
-                    self.progress_monitor.increment_graph_processed_chunks(num_chunks)
-                    self.progress_monitor.increment_vector_processed_documents(num_docs)
-                    self.progress_monitor.increment_vector_processed_chunks(num_chunks)
-                except Exception:
-                    logger.warning("ProgressMonitor raised an exception during build tracking", exc_info=True)
+                output_nodes = run_pipeline(
+                    self.inner_pipeline,
+                    node_batches,
+                    num_workers=self.num_workers,
+                    batch_writes_enabled=self.batch_writes_enabled,
+                    batch_size=self.batch_size,
+                    batch_write_size=self.batch_write_size,
+                    include_domain_labels=self.include_domain_labels,
+                    include_local_entities=self.include_local_entities,
+                    typed_properties=self.typed_properties,
+                    versioning_timestamp=build_timestamp,
+                    executor=pool,
+                    **self.pipeline_kwargs
+                )
 
+                for node in output_nodes:
+                    yield node
+
+                # TODO: Chunk-level reporting is batched at document boundaries.
+                # All chunks for a document are reported at once when the batch completes,
+                # not as each chunk finishes within a worker process. A future improvement
+                # could use multiprocessing-safe mechanisms for true per-chunk progress.
+                if self.progress_monitor:
+                    try:
+                        num_docs = len(source_documents)
+                        num_chunks = sum(len(sd.nodes) for sd in source_documents)
+                        self.progress_monitor.increment_graph_processed_documents(num_docs)
+                        self.progress_monitor.increment_graph_processed_chunks(num_chunks)
+                        self.progress_monitor.increment_vector_processed_documents(num_docs)
+                        self.progress_monitor.increment_vector_processed_chunks(num_chunks)
+                    except Exception:
+                        logger.warning("ProgressMonitor raised an exception during build tracking", exc_info=True)
+        finally:
+            # cancel_futures is a safeguard. Each batch is split into at most
+            # num_workers jobs, so no job is waiting in the queue today; if that
+            # split ever changes, a caller that stops reading early (or an error
+            # in a batch) still leaves no queued job to run against a closed run.
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)

@@ -151,10 +151,11 @@ class EntityBasedSearch(TraversalBasedBaseRetriever):
         MATCH p=(e1:`__Entity__`{{{self.graph_store.node_id("entityId")}:$startId}})-[:`__RELATION__`*1..2]-(e2:`__Entity__`) 
         WHERE {self.graph_store.node_id("e2.entityId")} in $endIds
         UNWIND nodes(p) AS n
-        WITH DISTINCT COLLECT(n) AS entities
-        MATCH (s)-[:`__SUBJECT__`]->(f)<-[:`__OBJECT__`]-(o),
-              (f)-[:`__SUPPORTS__`]->()-[:`__PREVIOUS__`*0..1]-(l)
-        WHERE s in entities and o in entities
+        WITH COLLECT(DISTINCT n) AS entities
+        UNWIND entities AS s
+        MATCH (s:`__Entity__`)-[:`__SUBJECT__`]->(f:`__Fact__`)<-[:`__OBJECT__`]-(o:`__Entity__`)
+        WHERE o in entities
+        MATCH (f)-[:`__SUPPORTS__`]->(:`__Statement__`)-[:`__PREVIOUS__`*0..1]-(l:`__Statement__`)
         RETURN DISTINCT {self.graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit
         '''
 
@@ -190,9 +191,9 @@ class EntityBasedSearch(TraversalBasedBaseRetriever):
             
         cypher = f'''// single entity-based graph search                            
         MATCH (:`__Entity__`{{{self.graph_store.node_id("entityId")}:$startId}})
-            -[:`__SUBJECT__`]->()
-            -[:`__SUPPORTS__`]->()
-            -[:`__PREVIOUS__`*0..1]-(l)
+            -[:`__SUBJECT__`]->(:`__Fact__`)
+            -[:`__SUPPORTS__`]->(:`__Statement__`)
+            -[:`__PREVIOUS__`*0..1]-(l:`__Statement__`)
         RETURN DISTINCT {self.graph_store.node_id("l.statementId")} AS l LIMIT $statementLimit'''
             
         properties = {

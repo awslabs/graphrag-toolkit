@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 from llama_index.core.schema import QueryBundle
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
 from graphrag_toolkit.lexical_graph.retrieval.model import Entity, ScoredEntity
 from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
 from graphrag_toolkit.lexical_graph.retrieval.query_context import entity_vss_provider
@@ -18,6 +20,14 @@ from graphrag_toolkit.lexical_graph.storage.graph.graph_store import NodeId
 from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import (
     DummyVectorIndex,
 )
+
+
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
 
 
 def _scored(entity_id, value, classification, score):
@@ -90,3 +100,27 @@ class TestEntityVSSProvider:
             result = provider._get_entities(['fruit'], QueryBundle('q'))
         ids = sorted(r.entity.entityId for r in result)
         assert ids == ['e1', 'e2']
+
+    def test_topic_query_labels_every_node(self):
+        provider, graph_store, _, _ = _provider(index_name='topic')
+        graph_store.execute_query.return_value = []
+        provider._get_entities_for_nodes(['t1'])
+        cypher, parameters = graph_store.execute_query.call_args.args[:2]
+        assert 'MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(:`__Statement__`)' in cypher
+        assert '<-[:`__SUPPORTS__`]-(:`__Fact__`)<-[:`__SUBJECT__`|`__OBJECT__`]-(entity:`__Entity__`)' in cypher
+        assert 'MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)' in cypher
+        assert '()' not in cypher
+        assert parameters['nodeIds'] == ['t1']
+        _assert_tenant_labels(cypher, '__Topic__', '__Statement__', '__Fact__', '__Entity__')
+
+    def test_chunk_query_labels_every_node(self):
+        provider, graph_store, _, _ = _provider(index_name='chunk')
+        graph_store.execute_query.return_value = []
+        provider._get_entities_for_nodes(['c1'])
+        cypher, parameters = graph_store.execute_query.call_args.args[:2]
+        assert 'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Statement__`)' in cypher
+        assert '<-[:`__SUPPORTS__`]-(:`__Fact__`)<-[:`__SUBJECT__`|`__OBJECT__`]-(entity:`__Entity__`)' in cypher
+        assert 'MATCH (entity)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)' in cypher
+        assert '()' not in cypher
+        assert parameters['nodeIds'] == ['c1']
+        _assert_tenant_labels(cypher, '__Chunk__', '__Statement__', '__Fact__', '__Entity__')

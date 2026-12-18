@@ -92,6 +92,22 @@ class TestARunWritesItsPlanBeforeSubmittingWork:
         written = _written(mock_s3)['p/c/_runs/run-1/plan.json']
         assert (written['num_workers'], written['batch_size']) == (8, 4)
 
+    def test_the_plan_records_the_job_size(self):
+        mock_s3 = _s3_holding()
+
+        _store().resolve(_plan(max_batch_size=3000), mock_s3)
+
+        written = _written(mock_s3)['p/c/_runs/run-1/plan.json']
+        assert written['max_batch_size'] == 3000
+
+    def test_the_plan_records_how_the_run_was_scheduled(self):
+        mock_s3 = _s3_holding()
+
+        _store().resolve(_plan(scheduling='queue'), mock_s3)
+
+        written = _written(mock_s3)['p/c/_runs/run-1/plan.json']
+        assert written['scheduling'] == 'queue'
+
     def test_the_plan_records_the_configuration_it_ran_under(self):
         mock_s3 = _s3_holding()
 
@@ -173,6 +189,64 @@ class TestAChangedConfigurationFailsTheRestart:
 
         with pytest.raises(RunPlanMismatch, match='batch_size'):
             _store().resolve(_plan(batch_size=16), mock_s3)
+
+    @pytest.mark.parametrize('recorded, now', [('waves', 'queue'), ('queue', 'waves'), (None, 'queue')])
+    def test_a_changed_scheduling_fails_naming_it(self, recorded, now):
+        mock_s3 = _s3_holding(_plan(scheduling=recorded))
+
+        with pytest.raises(RunPlanMismatch, match='scheduling') as refused:
+            _store().resolve(_plan(scheduling=now), mock_s3)
+
+        assert 'is a new run, not a restart' in str(refused.value)
+
+    def test_the_values_in_the_refusal_are_quoted(self):
+        mock_s3 = _s3_holding(_plan(scheduling='queue\nforged line'))
+
+        with pytest.raises(RunPlanMismatch) as refused:
+            _store().resolve(_plan(scheduling='waves'), mock_s3)
+
+        assert "recorded: 'queue\\nforged line', now: 'waves'" in str(refused.value)
+
+    @pytest.mark.parametrize('recorded, now', [('queue', 'queue'), ('waves', 'waves'), (None, 'waves'), ('waves', None)])
+    def test_the_same_scheduling_restarts(self, recorded, now):
+        mock_s3 = _s3_holding(_plan(scheduling=recorded))
+
+        resolved = _store().resolve(_plan(scheduling=now), mock_s3)
+
+        assert resolved.scheduling == recorded
+
+    @pytest.mark.parametrize('scheduling', [None, 'waves', 'queue'])
+    def test_a_plan_reads_back_as_written(self, scheduling):
+        plan = _plan(scheduling=scheduling, max_batch_size=250)
+
+        assert RunPlan.from_json(plan.to_json()) == plan
+        assert json.loads(plan.to_json())['scheduling'] == scheduling
+
+    def test_a_plan_with_no_scheduling_key_reads_back_with_the_rest_intact(self):
+        body = json.dumps({
+            'run_id': 'run-1', 'document_ids': ['doc-a'], 'num_workers': 8, 'batch_size': 4,
+            'config': {'aws_region': 'us-east-1'}, 'max_batch_size': 250,
+        })
+
+        plan = RunPlan.from_json(body)
+
+        assert (plan.scheduling, plan.max_batch_size, plan.batch_size, plan.config) == (
+            None, 250, 4, {'aws_region': 'us-east-1'}
+        )
+
+    def test_a_plan_with_a_later_field_still_reads(self):
+        body = _plan(scheduling='queue').to_json()
+        recorded = json.loads(body)
+        recorded['a_later_field'] = 1
+
+        assert RunPlan.from_json(json.dumps(recorded)).scheduling == 'queue'
+
+    def test_a_plan_written_before_scheduling_was_recorded_reads_as_none(self):
+        body = json.dumps({'run_id': 'run-1', 'document_ids': ['doc-a'], 'num_workers': 8, 'batch_size': 4})
+
+        resolved = _store().resolve(_plan(document_ids=['doc-a'], scheduling='waves'), _s3_holding(body=body))
+
+        assert resolved.scheduling is None
 
     def test_a_document_that_has_gone_fails_naming_it(self):
         mock_s3 = _s3_holding(_plan(document_ids=['doc-a', 'doc-b']))
@@ -273,6 +347,20 @@ class TestAPlanSurvivesWhatStorageDoesToIt:
 
         with pytest.raises(RunRecordError, match='num_workers'):
             _store().resolve(_plan(), _s3_holding(body=json.dumps(recorded)))
+
+    def test_a_plan_written_before_job_sizes_were_recorded_still_restarts(self):
+        body = json.dumps({'run_id': 'run-1', 'document_ids': ['doc-a'], 'num_workers': 8, 'batch_size': 4})
+
+        resolved = _store().resolve(_plan(document_ids=['doc-a'], max_batch_size=3000), _s3_holding(body=body))
+
+        assert resolved.max_batch_size is None
+
+    def test_a_changed_job_size_restarts_under_the_recorded_one(self):
+        mock_s3 = _s3_holding(_plan(max_batch_size=25000))
+
+        resolved = _store().resolve(_plan(max_batch_size=3000), mock_s3)
+
+        assert resolved.max_batch_size == 25000
 
     def test_a_plan_carrying_an_unknown_field_still_restarts(self, caplog):
         recorded = json.loads(_plan().to_json())

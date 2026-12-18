@@ -53,8 +53,8 @@ def _fact_node():
 
 
 def _domain_query(client):
-    """Return the captured domain-entity statement (the one carrying awsqid)."""
-    domain = [q for q, _ in client.queries if 'awsqid' in q]
+    """Return the captured domain-entity statement (the one with the SET e label clause)."""
+    domain = [q for q, _ in client.queries if ' SET e :`' in q]
     assert domain, 'expected a domain-entity query to be emitted'
     return domain[0]
 

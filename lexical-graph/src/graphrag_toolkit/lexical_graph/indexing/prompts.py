@@ -331,3 +331,27 @@ def with_ontology_constraints(template:str, constraints:str) -> str:
             return template.replace(anchor, f'{block}\n\n{anchor}', 1)
 
     return f'{template}\n\n{block}'
+
+SCHEMA_CONSTRAINTS_PLACEHOLDER = '{schema_constraints}'
+
+def with_schema_constraints(template:str, constraints:str) -> str:
+    """Compose an extraction schema's prompt block into a topics template.
+
+    Uses the same rules as `with_ontology_constraints`: a `{schema_constraints}`
+    placeholder takes the block, otherwise it goes before the topics anchor, or
+    at the end of a custom template that has neither. With no block the
+    template is returned unchanged, apart from clearing any placeholder.
+    """
+    if not constraints:
+        return template.replace(SCHEMA_CONSTRAINTS_PLACEHOLDER, '') \
+            if SCHEMA_CONSTRAINTS_PLACEHOLDER in template else template
+
+    block = _neutralize_format_fields(constraints)
+
+    if SCHEMA_CONSTRAINTS_PLACEHOLDER in template:
+        return template.replace(SCHEMA_CONSTRAINTS_PLACEHOLDER, block)
+
+    if EXTRACT_TOPICS_ANCHOR in template:
+        return template.replace(EXTRACT_TOPICS_ANCHOR, f'{block}\n\n{EXTRACT_TOPICS_ANCHOR}', 1)
+
+    return f'{template}\n\n{block}'

@@ -44,6 +44,7 @@ def make_batch_extractor(auto_tune=False, max_batch_size=100):
         bucket_name="test-bucket",
         max_batch_size=max_batch_size,
         auto_tune=auto_tune,
+        scheduling="waves",
     )
     llm = LLMCache(llm=MockLLM(), enable_cache=False)
     return _StubBatchExtractor(

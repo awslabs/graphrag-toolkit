@@ -325,7 +325,7 @@ class TestTheSurroundingWriteConditions:
             typed_properties='subject',
         )
 
-        labelled = [q for (q, _) in store.calls if 'awsqid:' in q]
+        labelled = [q for (q, _) in store.calls if ' SET e :`' in q]
         typed = [q for (q, _) in store.calls if 'insert typed property' in q]
 
         assert labelled and typed

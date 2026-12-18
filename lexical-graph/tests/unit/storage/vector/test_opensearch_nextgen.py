@@ -30,7 +30,7 @@ def _generation(nextgen):
     return OpenSearchServerlessGeneration.NEXTGEN if nextgen else OpenSearchServerlessGeneration.CLASSIC
 
 
-def _capture_index_create_body(nextgen, compression=None, engine='nmslib'):
+def _capture_index_create_body(nextgen, compression=None, engine='nmslib', is_sigv4_auth=True):
     """Run index_exists() with a mocked OpenSearch client; return the create() body."""
     mock_client = MagicMock()
     mock_client.indices.exists.return_value = False
@@ -40,7 +40,7 @@ def _capture_index_create_body(nextgen, compression=None, engine='nmslib'):
         mock_cfg.opensearch_serverless_nextgen_compression = compression
         mock_cfg.opensearch_engine = engine
         with patch.object(ovi, "create_os_client", return_value=mock_client):
-            ovi.index_exists("https://endpoint", "chunk", 1024, writeable=True)
+            ovi.index_exists("https://endpoint", "chunk", 1024, writeable=True, is_sigv4_auth=is_sigv4_auth)
 
     _, kwargs = mock_client.indices.create.call_args
     return kwargs["body"]
@@ -85,6 +85,12 @@ class TestClassicMappingUnaffected:
         embedding = body["mappings"]["properties"]["embedding"]
         assert embedding["method"]["engine"] == "nmslib"
         assert body["settings"]["index"]["knn.algo_param.ef_search"] == 100
+
+    def test_opensearch_path_uses_faiss_with_the_default_engine(self):
+        # OpenSearch 3.x refuses new nmslib indexes, so the non-AOSS path uses faiss.
+        body = _capture_index_create_body(nextgen=False, engine='nmslib', is_sigv4_auth=False)
+        embedding = body["mappings"]["properties"]["embedding"]
+        assert embedding["method"]["engine"] == "faiss"
 
     def test_faiss_method_unchanged_when_nextgen_disabled(self):
         body = _capture_index_create_body(nextgen=False, engine='faiss')

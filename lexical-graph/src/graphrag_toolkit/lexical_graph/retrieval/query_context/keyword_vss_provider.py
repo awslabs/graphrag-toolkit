@@ -95,7 +95,7 @@ class KeywordVSSProvider(KeywordProviderBase):
             
             cypher = f"""
             // get topic content
-            MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(s)<-[r:`__SUPPORTS__`]-()
+            MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(s:`__Statement__`)<-[r:`__SUPPORTS__`]-(:`__Fact__`)
             WHERE {self.graph_store.node_id("t.topicId")} = $topicId
             WITH s, count(r) AS score ORDER BY score DESC
             RETURN s.value AS statement, s.details AS details LIMIT $statementLimit

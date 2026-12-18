@@ -4,6 +4,7 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -202,6 +203,26 @@ class TestAJobAnEarlierRunCompleted:
         assert store.written[0].attempt == 1, 'recovering is not another attempt'
 
 
+class TestAJobAnEarlierBuildSubmitted:
+    """A restart goes by what the record holds, not by the names this build would make."""
+
+    def test_a_record_with_the_short_suffix_is_recovered(self, tmp_path):
+        old_suffix = '0-1a2b3'
+        store = _store(record=replace(
+            _record(SUBMITTED),
+            job_name=f'extract-topics-20261216-112100-{old_suffix}',
+            output_path=f'batch-topics/20261216-112100/{old_suffix}/outputs/',
+            input_filename=f'topic-extraction-20261216-112100-batch-{old_suffix}.jsonl',
+        ))
+        bedrock_client = Mock()
+        bedrock_client.get_model_invocation_job.return_value = {'status': 'Completed'}
+
+        results, submit = _run(_extractor(manifest_store=store, tmp_path=tmp_path), bedrock_client)
+
+        assert not submit.called
+        assert results == _extracted()
+
+
 class TestAJobThatDidNotComplete:
 
     @pytest.mark.parametrize('status', ['Failed', 'Stopped', 'Stopping', 'Expired', 'PartiallyCompleted'])
@@ -335,6 +356,19 @@ class TestAnOutputThatCannotBeUsed:
         extractor = _extractor(manifest_store=store, tmp_path=tmp_path)
 
         submit = self._run_with_output(extractor, self._completed_job(), results=_extracted(described))
+
+        assert submit.called
+        assert '-a2-' in submit.call_args.kwargs['job_name']
+
+    def test_an_output_that_repeats_a_record_in_place_of_another_is_resubmitted(self, tmp_path):
+        # Three records come back for three nodes, but c1 is not among them.
+        store = _store(record=_record(SUBMITTED))
+        extractor = _extractor(manifest_store=store, tmp_path=tmp_path)
+
+        submit = self._run_with_output(
+            extractor, self._completed_job(),
+            outputs=[[('c0', 'x'), ('c0', 'x'), ('c2', 'x')], _extracted()],
+        )
 
         assert submit.called
         assert '-a2-' in submit.call_args.kwargs['job_name']
@@ -482,6 +516,19 @@ class TestAFreshJobThatDescribesFewerNodesThanItWasGiven:
         store = _store(record=None)
 
         self._run_short(_extractor(manifest_store=store, tmp_path=tmp_path), described=2)
+
+        assert COMPLETE not in [r.state for r in store.written]
+
+    def test_a_repeated_record_does_not_stand_in_for_a_missing_one(self, tmp_path):
+        store = _store(record=None)
+        extractor = _extractor(manifest_store=store, tmp_path=tmp_path)
+
+        with (
+            patch(f'{MODULE}.create_and_run_batch_job'),
+            patch(f'{MODULE}.download_output_files'),
+            patch(f'{MODULE}.process_batch_output_sync', return_value=[('c0', 'x'), ('c0', 'x'), ('c2', 'x')]),
+        ):
+            list(extractor._process_single_batch(0, _nodes(), Mock(), Mock()))
 
         assert COMPLETE not in [r.state for r in store.written]
 
@@ -729,6 +776,42 @@ class TestBatchesRunConcurrently:
         assert len(submitted) <= 3
         assert all(waits)
 
+    @staticmethod
+    def _one_fails_one_completes(both_submitted):
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            on_submitted = kwargs.get('on_submitted')
+            if on_submitted is not None:
+                on_submitted(f'arn:{batch_suffix}', kwargs['job_name'])
+            both_submitted.wait()
+            if batch_suffix.split('-')[0] == '0':
+                raise RuntimeError('job failed')
+
+        return submit
+
+    def test_a_failure_without_a_run_id_says_the_completed_jobs_are_lost(self, tmp_path):
+        """The error must count the completed batches and say a run_id would have kept them."""
+        both_submitted = threading.Barrier(2, timeout=5)
+
+        with pytest.raises(BatchJobError) as raised:
+            self._process(tmp_path, self._one_fails_one_completes(both_submitted))
+
+        message = str(raised.value)
+        assert 'job failed' in message
+        assert '1 of 2 batches in this worker completed' in message
+        assert 'run_id' in message
+
+    def test_a_failure_with_a_run_id_does_not_say_jobs_are_lost(self, tmp_path):
+        """A run that records its jobs must raise the batch error unchanged."""
+        store = Mock(run_id='run-1')
+        store.read.return_value = None
+        both_submitted = threading.Barrier(2, timeout=5)
+
+        with pytest.raises(BatchJobError) as raised:
+            self._process(tmp_path, self._one_fails_one_completes(both_submitted), store)
+
+        assert 'job failed' in str(raised.value)
+        assert 'run_id' not in str(raised.value)
+
     def test_every_failed_batch_is_logged(self, tmp_path, caplog):
         """The log must carry every batch's error, not only the one that is raised."""
         both_submitted = threading.Barrier(2, timeout=5)
@@ -812,3 +895,124 @@ class TestARecordTheJobFailedIsRedoneOnDemand:
 
         assert results == [('c0', 'batch c0'), ('c1', None), ('c2', 'batch c2')]
         assert 'Error processing failed record c1: the on-demand extraction returned nothing' in caplog.text
+
+
+class TestABatchOutputThatLeavesOutANode:
+    """The nodes a batch output does not return are handed back without extracted data."""
+
+    @staticmethod
+    def _extract(tmp_path, results_of, num_batches=1):
+        extractor = TestBatchesRunConcurrently._extractor(tmp_path)
+        nodes = TestBatchesRunConcurrently._nodes(num_batches=num_batches)
+
+        def results(output_dir, input_filename, llm, **kwargs):
+            with open(os.path.join(os.path.dirname(output_dir), 'inputs', input_filename)) as f:
+                return results_of([json.loads(line)['recordId'] for line in f])
+
+        with (
+            patch(f'{MODULE}.GraphRAGConfig'),
+            patch(f'{MODULE}.create_and_run_batch_job'),
+            patch(f'{MODULE}.download_output_files'),
+            patch(f'{MODULE}.process_batch_output_sync', side_effect=results),
+        ):
+            return nodes, list(extractor._process_nodes(nodes))
+
+    def test_a_node_missing_from_the_output_is_returned_without_extracted_data(self, tmp_path):
+        nodes, extracted = self._extract(
+            tmp_path, lambda ids: [(i, 'extracted') for i in ids if i != 'c7']
+        )
+
+        assert sorted(n.node_id for n in extracted) == sorted(n.node_id for n in nodes)
+
+    def test_a_result_that_repeats_a_record_is_taken_once(self, tmp_path, caplog):
+        nodes, extracted = self._extract(
+            tmp_path, lambda ids: [(i, 'extracted') for i in ids] + [('c7', 'again')]
+        )
+
+        assert sorted(n.node_id for n in extracted) == sorted(n.node_id for n in nodes)
+        assert 'Ignoring a repeated result for a node [node_id: c7]' in caplog.text
+
+
+    def test_omitted_and_repeated_records_over_several_batches_give_each_node_once(self, tmp_path):
+        omitted = {'c3', 'c150'}
+        repeated = ['c7', 'c120', 'c7']
+
+        def results(ids):
+            kept = [(i, f'extracted {i}') for i in ids if i not in omitted]
+            return kept + [(i, 'again') for i in repeated if i in ids]
+
+        def update(extractor, node, node_metadata_map):
+            node.metadata['extracted'] = node_metadata_map[node.node_id]
+            return node
+
+        with patch.object(_Extractor, '_update_node', update):
+            nodes, extracted = self._extract(tmp_path, results, num_batches=2)
+
+        assert [n.node_id for n in extracted] == sorted(n.node_id for n in nodes)
+        by_id = {n.node_id: n for n in extracted}
+        assert all(by_id[i].metadata.get('extracted') == f'extracted {i}' for i in by_id if i not in omitted)
+        assert all(by_id[i].metadata.get('extracted') is None for i in omitted)
+
+    def test_a_result_for_a_record_that_was_never_sent_fails_the_job(self, tmp_path):
+        with pytest.raises(Exception):
+            self._extract(tmp_path, lambda ids: [(i, 'extracted') for i in ids] + [('never-sent', 'x')])
+
+
+class TestBatchJobsStartedTogetherHaveNamesOfTheirOwn:
+    """Jobs that start in the same second share a timestamp and a batch index."""
+
+    def test_the_directory_and_file_names_carry_the_whole_random_id(self, tmp_path):
+        suffixes = []
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, **kwargs):
+            suffixes.append(batch_suffix)
+
+        def echo(output_dir, input_filename, llm, **kwargs):
+            return []
+
+        extractor = TestBatchesRunConcurrently._extractor(tmp_path)
+
+        with (
+            patch(f'{MODULE}.GraphRAGConfig'),
+            patch(f'{MODULE}.create_and_run_batch_job', side_effect=submit),
+            patch(f'{MODULE}.download_output_files'),
+            patch(f'{MODULE}.process_batch_output_sync', side_effect=echo),
+        ):
+            for _ in range(2):
+                list(extractor._process_nodes(TestBatchesRunConcurrently._nodes(num_batches=1)))
+
+        assert len(suffixes) == 2 and suffixes[0] != suffixes[1]
+        assert all(re.fullmatch(r'0-[0-9a-f]{32}', suffix) for suffix in suffixes)
+
+    def test_a_thousand_jobs_started_at_once_get_names_of_their_own(self, tmp_path):
+        from concurrent.futures import ThreadPoolExecutor
+
+        names, suffixes = [], []
+        lock = threading.Lock()
+
+        def submit(job_name_prefix, bedrock_client, timestamp, batch_suffix, *args, job_name=None, **kwargs):
+            with lock:
+                suffixes.append(batch_suffix)
+                names.append(job_name)
+
+        store = Mock(run_id='run-1')
+        store.read.return_value = None
+        extractor = TestBatchesRunConcurrently._extractor(tmp_path, manifest_store=store)
+        nodes = [TextNode(text='text', id_='c0')]
+
+        def one_job(_):
+            return extractor._process_single_batch(0, list(nodes), Mock(), Mock())
+
+        with (
+            patch(f'{MODULE}.GraphRAGConfig'),
+            patch(f'{MODULE}.create_and_run_batch_job', side_effect=submit),
+            patch(f'{MODULE}.download_output_files'),
+            patch(f'{MODULE}.process_batch_output_sync', return_value=[]),
+            ThreadPoolExecutor(max_workers=32) as pool,
+        ):
+            list(pool.map(one_job, range(1000)))
+
+        # The same node in every call is one partition and one attempt, so only the suffix sets the names apart.
+        assert len(set(suffixes)) == 1000
+        assert len(set(names)) == 1000
+        assert all(len(name) <= 63 for name in names)

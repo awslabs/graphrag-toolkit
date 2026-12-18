@@ -86,7 +86,7 @@ class ChunkBasedSearch(TraversalBasedBaseRetriever):
         return self._statement_ids_by_node(
             chunk_ids,
             '// chunk-based graph search',
-            'MATCH (l)-[:`__BELONGS_TO__`]->()-[:`__MENTIONED_IN__`]->(c:`__Chunk__`)',
+            'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)',
             'c.chunkId',
             GraphQueryOperation.SEARCH_BY_CHUNKS,
             GraphQueryOperation.SEARCH_BY_CHUNK

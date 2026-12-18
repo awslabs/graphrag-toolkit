@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 from llama_index.core.schema import QueryBundle
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
 from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
 from graphrag_toolkit.lexical_graph.retrieval.query_context import (
     keyword_vss_provider as mod,
@@ -20,6 +22,14 @@ from graphrag_toolkit.lexical_graph.storage.vector.dummy_vector_index import (
     DummyVectorIndex,
 )
 from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCache
+
+
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
 
 
 def _provider(use_chunk_index=False, llm_response=''):
@@ -136,3 +146,13 @@ class TestKeywordVSSProvider:
         provider, _, _ = _provider(llm_response='apple')
         provider.args.debug_results = ['KeywordVSSProvider']
         assert provider._get_keywords_from_content('q', ['ctx']) == ['apple']
+
+    def test_topic_content_query_labels_every_node(self):
+        provider, store, _ = _provider()
+        store.execute_query.return_value = []
+        provider._get_topic_content(['t1'])
+        cypher, parameters = store.execute_query.call_args.args[:2]
+        assert 'MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(s:`__Statement__`)<-[r:`__SUPPORTS__`]-(:`__Fact__`)' in cypher
+        assert '()' not in cypher
+        assert parameters['topicId'] == 't1'
+        _assert_tenant_labels(cypher, '__Topic__', '__Statement__', '__Fact__')

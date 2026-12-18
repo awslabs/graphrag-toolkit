@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 from llama_index.core.schema import QueryBundle
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
 from graphrag_toolkit.lexical_graph.retrieval.model import Entity, ScoredEntity
 from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
 from graphrag_toolkit.lexical_graph.retrieval.query_context import (
@@ -17,6 +19,14 @@ from graphrag_toolkit.lexical_graph.retrieval.query_context.entity_context_provi
 )
 from graphrag_toolkit.lexical_graph.storage.graph.dummy_graph_store import DummyGraphStore
 from graphrag_toolkit.lexical_graph.storage.graph.graph_store import NodeId
+
+
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
 
 
 def _se(entity_id, value, classification='thing', score=1.0, reranking_score=1.0):
@@ -186,3 +196,25 @@ class TestGetEntityContextsEntryPoint:
                 QueryBundle('q'),
             )
         assert hasattr(result, 'contexts')
+
+
+class TestQueryText:
+    def test_next_level_query_labels_every_node(self):
+        provider, store = _provider(ec_max_depth=2)
+        store.execute_query.return_value = []
+        provider._get_entity_id_context_tree([_se('e1', 'apple', score=1.0)])
+        cypher, parameters = store.execute_query.call_args.args[:2]
+        assert 'MATCH (entity:`__Entity__`)-[:`__RELATION__`]->(other:`__Entity__`)' in cypher
+        assert '-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)' in cypher
+        assert '()' not in cypher
+        assert parameters['entityIds'] == ['e1']
+        _assert_tenant_labels(cypher, '__Entity__', '__Fact__')
+
+    def test_score_query_labels_every_node(self):
+        provider, store = _provider()
+        store.execute_query.return_value = []
+        provider._get_neighbour_entities({'root': {'n1': {}}})
+        cypher, _ = store.execute_query.call_args.args[:2]
+        assert 'MATCH (entity:`__Entity__`)-[r:`__SUBJECT__`|`__OBJECT__`]->(:`__Fact__`)' in cypher
+        assert '()' not in cypher
+        _assert_tenant_labels(cypher, '__Entity__', '__Fact__')

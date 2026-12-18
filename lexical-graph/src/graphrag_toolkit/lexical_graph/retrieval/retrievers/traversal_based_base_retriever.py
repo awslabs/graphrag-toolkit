@@ -227,9 +227,9 @@ class TraversalBasedBaseRetriever(BaseRetriever):
 
         statements_cypher = f'''
         // get statements grouped by topic and source
-        MATCH (t)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)   
-              -[:`__MENTIONED_IN__`]->(c)
-              -[:`__EXTRACTED_FROM__`]->(s)
+        MATCH (t:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)
+              -[:`__MENTIONED_IN__`]->(c:`__Chunk__`)
+              -[:`__EXTRACTED_FROM__`]->(s:`__Source__`)
         WHERE {self.graph_store.node_id("l.statementId")} in $statementIds
         WITH {{ 
                 sourceId: {self.graph_store.node_id("s.sourceId")}, 
@@ -266,7 +266,7 @@ class TraversalBasedBaseRetriever(BaseRetriever):
         statements_results =  self.graph_store.execute_query(statements_cypher, statements_params, operation=GraphQueryOperation.GET_STATEMENTS)
     
         statement_facts_cypher = f'''// get facts for statements
-        MATCH (f)-[:`__SUPPORTS__`]->(l:`__Statement__`)
+        MATCH (f:`__Fact__`)-[:`__SUPPORTS__`]->(l:`__Statement__`)
         WHERE {self.graph_store.node_id("l.statementId")} in $statementIds
         RETURN {self.graph_store.node_id("l.statementId")} AS statementId, collect(distinct f.value) AS facts'''
 

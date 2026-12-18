@@ -133,6 +133,22 @@ class TestCheckpointWriter:
         list(writer.accept([node]))
         assert os.path.exists(str(tmp_path / 'n_checkpointable'))
 
+    @pytest.mark.parametrize('status', ['quarantined', 'failed'])
+    def test_accept_does_not_checkpoint_a_node_whose_extraction_failed(self, tmp_path, status):
+        """A node that failed or was quarantined in extraction must not be checkpointed, so a re-run extracts it again."""
+        from graphrag_toolkit.lexical_graph.indexing.constants import EXTRACTION_STATUS_KEY
+        from graphrag_toolkit.lexical_graph.indexing.node_handler import NodeHandler
+
+        quarantined = Mock(node_id='n_quarantined', metadata={EXTRACTION_STATUS_KEY: status})
+        extracted = Mock(node_id='n_extracted', metadata={})
+        inner = Mock(spec=NodeHandler)
+        inner.accept = Mock(return_value=iter([quarantined, extracted]))
+
+        writer = CheckpointWriter(checkpoint_name='test', checkpoint_dir=str(tmp_path), inner=inner)
+        assert [n.node_id for n in writer.accept([quarantined, extracted])] == ['n_quarantined', 'n_extracted']
+        assert not os.path.exists(str(tmp_path / 'n_quarantined'))
+        assert os.path.exists(str(tmp_path / 'n_extracted'))
+
 
 class TestCheckpoint:
     """Tests for Checkpoint class."""

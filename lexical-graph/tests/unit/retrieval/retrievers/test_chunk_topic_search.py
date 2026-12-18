@@ -3,12 +3,15 @@
 
 """Tests for ChunkBasedSearch and TopicBasedSearch."""
 
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from llama_index.core.schema import QueryBundle
 
+from graphrag_toolkit.lexical_graph import TenantId
+from graphrag_toolkit.lexical_graph.storage.graph.multi_tenant_graph_store import MultiTenantGraphStore
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import chunk_based_search as cb_mod
 from graphrag_toolkit.lexical_graph.retrieval.retrievers import topic_based_search as tb_mod
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.chunk_based_search import (
@@ -28,6 +31,20 @@ def _stores():
     graph_store.node_id.side_effect = lambda s: NodeId('id', s, is_property_based=False)
     vector_store = MagicMock()
     return graph_store, vector_store
+
+
+def _assert_tenant_labels(cypher, *labels):
+    """Each node label must be backticked so the tenant wrapper rewrites it."""
+    rewritten = MultiTenantGraphStore.wrap(DummyGraphStore(), TenantId('abc'))._rewrite_query(cypher)
+    for label in labels:
+        assert f'`{label}`' not in rewritten
+        assert f'`{label}abc__`' in rewritten
+
+
+def _unlabeled_nodes(cypher):
+    """Node patterns written without a label, such as (l) or (), in the MATCH lines."""
+    lines = [line for line in cypher.splitlines() if line.strip().startswith('MATCH')]
+    return re.findall(r'\((?:[a-z]\w*)?\)', ' '.join(lines))
 
 
 class TestChunkBasedSearch:
@@ -106,6 +123,35 @@ class TestChunkBasedSearch:
         assert all(call.kwargs['operation'] == GraphQueryOperation.SEARCH_BY_CHUNK for call in calls)
         assert 'WHERE c.chunkId = $nodeId' in calls[0].args[0]
 
+    def test_chunk_based_graph_search_labels_every_node_and_starts_at_the_chunk(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        ChunkBasedSearch(graph_store, vector_store).chunk_based_graph_search(['c1'])
+        cypher, _ = graph_store.execute_query.call_args.args
+        assert 'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)' in cypher
+        assert _unlabeled_nodes(cypher) == []
+        assert 'WHERE c.chunkId IN $nodeIds' in cypher
+        _assert_tenant_labels(cypher, '__Chunk__', '__Topic__', '__Statement__')
+
+    def test_chunk_based_graph_search_per_node_fallback_text(self):
+        graph_store, vector_store = _stores()
+        not_implemented = GraphQueryError('not implemented')
+        not_implemented.__cause__ = NotImplementedError()
+
+        def execute_query(query, parameters, operation):
+            if operation == GraphQueryOperation.SEARCH_BY_CHUNKS:
+                raise not_implemented
+            return []
+
+        graph_store.execute_query.side_effect = execute_query
+        ChunkBasedSearch(graph_store, vector_store).chunk_based_graph_search(['c1'])
+        single = graph_store.execute_query.call_args_list[1].args[0]
+        assert 'MATCH (c:`__Chunk__`)<-[:`__MENTIONED_IN__`]-(:`__Topic__`)<-[:`__BELONGS_TO__`]-(l:`__Statement__`)' in single
+        assert _unlabeled_nodes(single) == []
+        assert 'WHERE c.chunkId = $nodeId' in single
+        assert 'RETURN DISTINCT l.statementId AS l LIMIT $statementLimit' in single
+        _assert_tenant_labels(single, '__Chunk__', '__Topic__', '__Statement__')
+
     def test_chunk_based_graph_search_raises_other_query_errors(self):
         graph_store, vector_store = _stores()
         graph_store.execute_query.side_effect = GraphQueryError('timeout')
@@ -146,6 +192,17 @@ class TestTopicBasedSearch:
         graph_store.execute_query.return_value = [{'l': 'stmt-1'}]
         retriever = TopicBasedSearch(graph_store, vector_store)
         assert retriever.topic_based_graph_search('t1') == ['stmt-1']
+
+    def test_topic_based_graph_search_labels_every_node_and_starts_at_the_topic(self):
+        graph_store, vector_store = _stores()
+        graph_store.execute_query.return_value = []
+        TopicBasedSearch(graph_store, vector_store, intermediate_limit=7).topic_based_graph_search('t1')
+        cypher, parameters = graph_store.execute_query.call_args.args
+        assert 'MATCH (tt:`__Topic__`)<-[:`__BELONGS_TO__`]-(:`__Statement__`)<-[:`__SUPPORTS__`]-(f:`__Fact__`)' in cypher
+        assert 'MATCH (f)-[:`__SUPPORTS__`]->(l:`__Statement__`)' in cypher
+        assert 'WHERE tt.topicId = $topicId' in cypher
+        assert parameters == {'topicId': 't1', 'statementLimit': 7}
+        _assert_tenant_labels(cypher, '__Topic__', '__Statement__', '__Fact__')
 
     def test_do_graph_search_aggregates(self):
         graph_store, vector_store = _stores()
