@@ -84,6 +84,7 @@ Pass a connection string to `GraphStoreFactory.for_graph_store()` or `VectorStor
 | --- | --- |
 | Neptune Analytics (graph) | `neptune-graph://<graph-id>` |
 | Neptune Database (graph) | `neptune-db://<hostname>` or any hostname ending `.neptune.amazonaws.com` |
+| Neptune Database (graph), reads over Bolt | `neptune-db+bolt://<hostname>` (needs the `neo4j` package) |
 | Neo4j (graph) | `bolt://`, `bolt+ssc://`, `bolt+s://`, `neo4j://`, `neo4j+ssc://`, or `neo4j+s://` URLs |
 | OpenSearch Serverless (vector) | `aoss://<url>` |
 | Neptune Analytics (vector) | `neptune-graph://<graph-id>` |

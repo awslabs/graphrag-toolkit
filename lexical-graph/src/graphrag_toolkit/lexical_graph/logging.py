@@ -159,8 +159,8 @@ BASE_LOGGING_CONFIG = {
                 logging.ERROR: '*'
             },
             'excluded_modules': {
-                logging.INFO: ['opensearch', 'boto', 'urllib'],
-                logging.DEBUG: ['opensearch', 'boto', 'urllib'],
+                logging.INFO: ['opensearch', 'boto', 'urllib', 'neo4j'],
+                logging.DEBUG: ['opensearch', 'boto', 'urllib', 'neo4j'],
                 logging.WARNING: ['urllib'],
             },
             'excluded_messages': {
