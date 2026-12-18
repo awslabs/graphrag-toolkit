@@ -3,12 +3,12 @@
 
 """Tests for retrieval/retrievers/search_result_nodes: the clear error for malformed retriever nodes.
 
-Covers the message, odd inputs, size limits, no leak of node text, no chaining, position and
-retriever name through the composite, parallel retrievers and the real output of the built-ins.
+Covers the message, odd inputs, size limits, no node data in the error, the debug log, no chaining,
+position and retriever name through the composite, parallel retrievers and the real output of the built-ins.
 """
 
-import ast
 import json
+import logging
 import traceback
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -56,12 +56,6 @@ def _lines(err):
     return str(err).split('\n')
 
 
-def _snippet(err):
-    """The node text the message shows after 'node.text starts with:', as the original string."""
-    body = _lines(err)[-1][len('node.text starts with: '):]
-    return ast.literal_eval(body[:-3] if body.endswith('...') else body)
-
-
 def _leaks(err, secret):
     shown = [str(err), repr(err.args), repr(err.errors), ''.join(traceback.format_exception(err))]
     return any(secret in blob for blob in shown)
@@ -79,26 +73,21 @@ def test_valid_minimal_example_returns_search_result():
     assert result == built
 
 
-def test_plain_text_names_retriever_index_fix_and_text():
+def test_plain_text_names_retriever_index_and_fix():
     err = _check('hello')
     lines = _lines(err)
     assert "Retriever 'MyRetriever' returned a malformed node at index 0 (0-based)" in lines[0]
     assert '(whole node): node.text is not valid JSON' in lines[0]
     assert 'Expected node.text to be JSON for a lexical-graph SearchResult' in lines[1]
     assert 'ExternalRetrieverAdapter' in lines[2]
-    assert lines[3] == "node.text starts with: 'hello'"
+    assert len(lines) == 3
+    assert 'hello' not in str(err)
     assert isinstance(err, ValueError)
     assert (err.retriever_name, err.index) == ('MyRetriever', 0)
 
 
 def test_invalid_json():
     assert 'node.text is not valid JSON' in str(_check('{"source": '))
-
-
-def test_empty_text_has_no_snippet_line():
-    err = _check('')
-    assert 'node.text is not valid JSON' in str(err)
-    assert 'node.text starts with' not in str(err)
 
 
 @pytest.mark.parametrize('text', ['[1, 2]', 'null'])
@@ -187,7 +176,7 @@ def test_retriever_name_is_quoted_so_a_newline_cannot_split_line_1():
 def test_unicode_and_control_text_gives_the_clear_error(text):
     err = _check(text)
     assert 'node.text is not valid JSON' in str(err)
-    assert _snippet(err) == text
+    assert text not in str(err)
 
 
 def test_lone_surrogate_gives_the_clear_error_not_a_crash():
@@ -214,7 +203,6 @@ def test_node_without_text(node):
         validate_search_result_node(node, 'R', 3)
     assert 'node has no text' in str(exc.value)
     assert 'index 3' in str(exc.value)
-    assert 'node.text starts with' not in str(exc.value)
 
 
 def test_only_validation_errors_are_wrapped():
@@ -237,10 +225,48 @@ def test_error_raised_while_reading_text_is_not_hidden():
         validate_search_result_node(Boom(), 'R', 0)
 
 
-# ---- size limits and no leak of node text ----
+# ---- no node data in the error, node text in the debug log ----
 
-LATE_SECRET_TEXT = ('{"source": {"sourceId": "s", "versioning": {}}, "topics": [], "pad": "' + 'x' * 300
-                    + '", "score": "SECRET-AFTER-200"}')
+LOGGER = 'graphrag_toolkit.lexical_graph.retrieval.retrievers.search_result_nodes'
+SENTINELS = ('SENTINEL-TEXT', 'SENTINEL-SRC', 'SENTINEL-META', 'SENTINEL-TOPIC', 'SENTINEL-STMT', 'SENTINEL-EXTRA')
+LEAKY_TEXTS = [
+    'SENTINEL-TEXT SENTINEL-SRC SENTINEL-META SENTINEL-TOPIC SENTINEL-STMT SENTINEL-EXTRA',
+    '{"source": {"sourceId": "SENTINEL-SRC", "metadata": {"SENTINEL-META": "SENTINEL-META"}, "versioning": {"valid_to": "SENTINEL-EXTRA"}}}',
+    '{"source": {"sourceId": "SENTINEL-SRC", "metadata": {"k": "SENTINEL-META"}, "versioning": {}}, '
+    '"topics": [{"topic": "SENTINEL-TOPIC", "topicId": "i", "statements": [{"statement": "SENTINEL-STMT", "score": "x"}]}], '
+    '"SENTINEL-EXTRA": "SENTINEL-EXTRA"}',
+    '{"source": {"sourceId": "SENTINEL-SRC", "metadata": {}, "versioning": {}}, "topics": [{"topic": "SENTINEL-TOPIC", '
+    '"statements": [{"statement": 5, "details": "SENTINEL-STMT"}]}]}',
+]
+
+
+@pytest.mark.parametrize('level', [logging.INFO, logging.DEBUG])
+@pytest.mark.parametrize('text', LEAKY_TEXTS)
+def test_error_holds_no_node_data_at_any_log_level(text, level, caplog):
+    with caplog.at_level(level, logger=LOGGER):
+        err = _check(text)
+    for sentinel in SENTINELS:
+        assert not _leaks(err, sentinel)
+
+
+def test_string_source_error_holds_no_source_id():
+    node = _node('{"source": "SENTINEL-SRC", "topics": [{"topic": "SENTINEL-TOPIC", "topicId": "i", "statements": []}]}')
+    validate_search_result_node(node, 'R', 0)
+    with pytest.raises(MalformedSearchResultNodeError) as exc:
+        validate_search_result_node(node, 'R', 0, require_source_object=True)
+    assert not _leaks(exc.value, 'SENTINEL')
+
+
+def test_text_is_logged_at_debug_only(caplog):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        _check('SENTINEL-TEXT')
+    assert caplog.records == []
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        err = _check('SENTINEL-TEXT')
+    assert [r.levelno for r in caplog.records] == [logging.DEBUG]
+    message = caplog.records[0].getMessage()
+    assert "'MyRetriever'" in message and 'index 0' in message and "'SENTINEL-TEXT'" in message
+    assert 'SENTINEL-TEXT' not in str(err)
 
 
 @pytest.mark.parametrize('text, cut', [
@@ -248,27 +274,20 @@ LATE_SECRET_TEXT = ('{"source": {"sourceId": "s", "versioning": {}}, "topics": [
     ('{' + 'x' * 199, False),
     ('{' + 'x' * 200, True),
 ])
-def test_message_shows_at_most_200_characters_and_marks_a_cut(text, cut):
-    err = _check(text)
-    assert _snippet(err) == text[:200]
-    assert str(err).endswith('...') is cut
+def test_debug_log_shows_at_most_200_characters_and_marks_a_cut(text, cut, caplog):
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        _check(text)
+    message = caplog.records[0].getMessage()
+    assert repr(text[:200]) in message
+    assert message.endswith('...') is cut
 
 
-@pytest.mark.parametrize('text, fragment, secret', [
-    (LATE_SECRET_TEXT, 'score: Input should be a valid number', 'SECRET-AFTER-200'),
-    (HEAD + '{"topic": "' + 'p' * 400 + '", "topicId": "i", '
-     '"statements": [{"statement": "SECRETVALUE", "score": "not-a-number"}]}]}', 'score', 'SECRETVALUE'),
-    ('{"source": {"sourceId": "SECRET-123", "metadata": {}, "versioning": {"valid_to": "SECRET-456"}}}',
-     'valid_to', 'SECRET'),
-])
-def test_bad_values_and_text_past_200_characters_are_not_copied(text, fragment, secret):
-    err = _check(text)
-    first = _lines(err)[0]
-    assert fragment in first
-    assert secret not in first and 'input_value' not in first
-    assert secret not in repr(err.errors)
-    if secret not in text[:200]:
-        assert not _leaks(err, secret)
+def test_nothing_is_logged_for_empty_text_or_a_node_without_text(caplog):
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        _check('')
+        with pytest.raises(MalformedSearchResultNodeError):
+            validate_search_result_node(SimpleNamespace(text=None), 'R', 0)
+    assert caplog.records == []
 
 
 # ---- no chaining ----

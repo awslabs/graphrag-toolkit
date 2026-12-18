@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 from typing import List
 
 from pydantic import ValidationError
@@ -9,8 +10,10 @@ from graphrag_toolkit.lexical_graph.retrieval.model import SearchResult
 
 MAX_ERRORS_SHOWN = 3
 MAX_ERRORS_KEPT = 50
-MAX_TEXT_SHOWN = 200
+MAX_TEXT_LOGGED = 200
 WHOLE_NODE = '(whole node)'
+
+logger = logging.getLogger(__name__)
 
 _EXPECTED = (
     'Expected node.text to be JSON for a lexical-graph SearchResult, for example '
@@ -63,9 +66,12 @@ def _raise(retriever_name: str, index: int, lines: List[str], text, hint: bool =
         message.append(_FIX_HINT)
     if source_hint:
         message.append(_SOURCE_HINT)
-    if text:
-        cut = '...' if len(text) > MAX_TEXT_SHOWN else ''
-        message.append(f'node.text starts with: {text[:MAX_TEXT_SHOWN]!r}{cut}')
+    # The message holds only shape information (field paths, type names, counts), never node data:
+    # exceptions are logged, printed and sent on by callers whatever the log level is.
+    if text and logger.isEnabledFor(logging.DEBUG):
+        cut = '...' if len(text) > MAX_TEXT_LOGGED else ''
+        logger.debug('Malformed node from retriever %r at index %d: node.text starts with %r%s',
+                     retriever_name, index, text[:MAX_TEXT_LOGGED], cut)
     raise MalformedSearchResultNodeError('\n'.join(message), retriever_name, index, kept) from None
 
 
