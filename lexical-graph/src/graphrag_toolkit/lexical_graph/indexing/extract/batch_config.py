@@ -4,6 +4,8 @@
 from dataclasses import dataclass, field
 from typing import Optional, List
 
+SCHEDULING_MODES = ('waves', 'queue')
+
 @dataclass
 class BatchConfig:
     """
@@ -44,6 +46,11 @@ class BatchConfig:
             creation is retried about once a minute until a job slot frees up
             or this time passes. 0 fails on the first refusal. Default is 3600
             (60 minutes).
+        scheduling (Optional[str]): 'queue' runs each job on the next free slot
+            and returns documents in the order jobs finish. 'waves' runs a group
+            of documents, then starts the next group when all its jobs have
+            finished. The default, None, is 'queue' when the pipeline allows it
+            and 'waves' otherwise. See the batch extraction guide.
     """
     role_arn:str
     region:str
@@ -57,6 +64,7 @@ class BatchConfig:
     delete_on_success:bool=True
     auto_tune:bool=False
     max_quota_wait_seconds:int=3600
+    scheduling:Optional[str]=None
 
     def __post_init__(self):
         # Imported lazily to avoid a circular import: batch_inference_utils
@@ -75,6 +83,10 @@ class BatchConfig:
             raise ValueError(
                 f'max_batch_size ({self.max_batch_size}) is larger than the '
                 f'maximum allowed by Bedrock ({BEDROCK_MAX_BATCH_SIZE})'
+            )
+        if self.scheduling is not None and self.scheduling not in SCHEDULING_MODES:
+            raise ValueError(
+                f'scheduling ({self.scheduling!r}) must be one of {list(SCHEDULING_MODES)}'
             )
         if self.max_quota_wait_seconds < 0:
             raise ValueError(

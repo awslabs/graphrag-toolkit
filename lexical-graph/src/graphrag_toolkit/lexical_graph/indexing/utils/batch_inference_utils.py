@@ -7,6 +7,7 @@ import time
 import os
 import json
 import re
+import threading
 from typing import Any, Callable, List, Dict, Optional, Tuple
 from dataclasses import dataclass
 from os import stat, listdir
@@ -38,6 +39,30 @@ BEDROCK_MAX_BATCH_SIZE = 50000
 # way, so workers refused at the same moment don't all try again together.
 QUOTA_RETRY_INTERVAL_SECONDS = 60
 QUOTA_RETRY_JITTER_SECONDS = 10
+
+# Seconds spent waiting for a job slot since the last call to
+# take_quota_wait_seconds. One total for the process: the waits happen on
+# threads the extractor starts, not on the thread that asked for the job.
+_quota_wait_lock = threading.Lock()
+_quota_wait_seconds = 0.0
+
+
+def take_quota_wait_seconds() -> float:
+    """
+    The seconds spent waiting for the batch job quota since the last call, by
+    every thread, and reset the count. A scheduler running jobs on threads asks
+    after each job, so the sum over its jobs is the time its run spent waiting.
+
+    The count belongs to the process, not to a run. A run takes it once before
+    it starts, so seconds an earlier run left are not counted again, and two runs
+    in one process share it.
+    """
+    global _quota_wait_seconds
+
+    with _quota_wait_lock:
+        waited, _quota_wait_seconds = _quota_wait_seconds, 0.0
+    return waited
+
 
 def get_file_size_mb(filepath):
     file_stats = stat(filepath)
@@ -354,6 +379,8 @@ def _create_job_when_quota_allows(bedrock_client: Any, batch_config: BatchConfig
     Only the create is retried here. The caller's wait for the job to finish
     is outside this loop, so a retry can never submit a second job.
     """
+    global _quota_wait_seconds
+
     job_name = job_args['jobName']
     model_id = job_args['modelId']
     max_wait = batch_config.max_quota_wait_seconds
@@ -392,6 +419,8 @@ def _create_job_when_quota_allows(bedrock_client: Any, batch_config: BatchConfig
                 f'to create {job_name} [time left: {int(remaining)} seconds of max_quota_wait_seconds: '
                 f'{max_wait}, refusals: {refusals}] - {e!s}'
             )
+            with _quota_wait_lock:
+                _quota_wait_seconds += delay
             time.sleep(delay)
             continue
 

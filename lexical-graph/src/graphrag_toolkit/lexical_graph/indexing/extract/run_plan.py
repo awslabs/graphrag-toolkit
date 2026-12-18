@@ -30,7 +30,14 @@ PLAN_NAME = 'plan.json'
 # choice of the operator's. The recorded count is adopted instead, which is
 # what pinning it was for. The batch job size is adopted the same way, so a
 # restart after the default changed cuts the jobs the first run cut.
-SPLIT_DECIDING = ('batch_size',)
+#
+# The scheduling mode is: waves and queues cut their jobs differently, so a
+# restart under the other would submit jobs the first run never recorded.
+SPLIT_DECIDING = ('batch_size', 'scheduling')
+
+# What a plan that does not record a setting stands for. A plan written before
+# queue scheduling existed ran in waves.
+RECORDED_AS_WHEN_ABSENT = {'scheduling': 'waves'}
 
 # Codes S3 and S3-compatible endpoints use when a conditional write loses.
 ALREADY_WRITTEN_CODES = ('PreconditionFailed', 'ConditionalRequestConflict', '412')
@@ -49,6 +56,9 @@ class RunPlan:
     max_batch_size is the batch job size every batch extractor shared. It is
     None when the run had no batch extractor, when its extractors differed, or
     when the plan was written before job sizes were recorded.
+
+    scheduling is 'waves' or 'queue'. It is None in a plan written before it
+    was recorded, which ran in waves.
     """
 
     run_id:str
@@ -57,6 +67,7 @@ class RunPlan:
     batch_size:int
     config:Dict[str, Any] = field(default_factory=dict)
     max_batch_size:Optional[int] = None
+    scheduling:Optional[str] = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=4)
@@ -188,13 +199,21 @@ class RunPlanStore(RunArtifactStore):
         return recorded
 
 
+def _deciding(plan:RunPlan, setting:str):
+    """The value of a setting that decides the division, as the plan stands for it."""
+    value = getattr(plan, setting)
+    return RECORDED_AS_WHEN_ABSENT.get(setting) if value is None else value
+
+
 def _check_against(recorded:RunPlan, current:RunPlan):
     """Whether a restart may continue the run it found, and why not if it may not."""
     for setting in SPLIT_DECIDING:
-        if getattr(recorded, setting) != getattr(current, setting):
+        was = _deciding(recorded, setting)
+        now = _deciding(current, setting)
+        if was != now:
             raise RunPlanMismatch(
                 f'{setting} differs from the plan this run started with '
-                f'[recorded: {getattr(recorded, setting)}, now: {getattr(current, setting)}]. '
+                f'[recorded: {was!r}, now: {now!r}]. '
                 f'A changed {setting} is a new run, not a restart of this one.'
             )
 

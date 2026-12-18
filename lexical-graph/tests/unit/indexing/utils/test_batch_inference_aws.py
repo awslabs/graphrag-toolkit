@@ -229,6 +229,21 @@ class TestWaitingForABatchJobSlot:
         assert clock.sleeps == [60, 60]
         on_submitted.assert_called_once_with(self.JOB_ARN, "extract-topics-20240101-abc12")
 
+    def test_the_time_spent_waiting_is_reported_once(self, clock):
+        from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import take_quota_wait_seconds
+
+        take_quota_wait_seconds()
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.side_effect = [
+            _quota_exceeded(), _quota_exceeded(), {"jobArn": self.JOB_ARN}
+        ]
+        clock.jitter = 5
+
+        _run(bedrock, _make_batch_config())
+
+        assert take_quota_wait_seconds() == 130
+        assert take_quota_wait_seconds() == 0
+
     def test_every_try_sends_the_same_job(self, clock):
         bedrock = MagicMock()
         bedrock.create_model_invocation_job.side_effect = [

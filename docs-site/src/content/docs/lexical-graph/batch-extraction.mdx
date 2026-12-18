@@ -191,3 +191,4 @@ Each batch extraction job must follow Amazon Bedrock's [batch inference quotas](
 Batch extraction can use multiple workers that trigger concurrent batch jobs:
 
   - If (workers × concurrent batches) exceeds Bedrock quotas, jobs will wait until capacity is available
+  - Each job starts as soon as a slot is free, instead of in waves. To change this, see [Queue scheduling](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/#queue-scheduling)
