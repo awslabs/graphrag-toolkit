@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
 import unittest
+import uuid
 from typing import Dict, Any
 
 from graphrag_toolkit_tests.integration_test_base import IntegrationTestBase
@@ -16,10 +17,32 @@ from graphrag_toolkit.lexical_graph.storage.graph import NonRedactedGraphQueryLo
 from llama_index.readers.web import SimpleWebPageReader
 
 SCHEMA_TYPES = ['SERVICE', 'FEATURE', 'ORGANIZATION', 'PRODUCT']
+ALIEN = 'ALIEN'
+TENANT_ID = TenantId(f'comp.{uuid.uuid4().hex[:9]}')
 
 
 def unavailable_extractor(node):
     raise RuntimeError('primary extractor unavailable')
+
+
+def add_alien_entity(node):
+    from graphrag_toolkit.lexical_graph.indexing.constants import TOPICS_KEY
+    from graphrag_toolkit.lexical_graph.indexing.model import TopicCollection, Entity, Relation, Fact, Statement
+
+    topics = TopicCollection.model_validate(node.metadata.get(TOPICS_KEY) or {})
+    if topics.topics:
+        alien = Entity(value='Zorg', classification=ALIEN)
+        topic = topics.topics[0]
+        topic.entities.append(alien)
+        topic.statements.append(Statement(
+            value='Zorg uses Amazon OpenSearch Serverless',
+            facts=[Fact(
+                subject=alien,
+                predicate=Relation(value='USES'),
+                object=Entity(value='Amazon OpenSearch Serverless', classification='SERVICE'),
+            )],
+        ))
+    return {TOPICS_KEY: topics}
 
 
 class ComposableExtractAndBuild(IntegrationTestBase):
@@ -50,6 +73,7 @@ class ComposableExtractAndBuild(IntegrationTestBase):
                     CustomExtractionStage(unavailable_extractor, output_keys=[TOPICS_KEY], name='Unavailable'),
                     LLMTopicExtractionStage(),
                 ]),
+                CustomExtractionStage(add_alien_entity, input_keys=[TOPICS_KEY], output_keys=[TOPICS_KEY], name='Alien'),
             ],
             schema=schema,
         )
@@ -65,7 +89,7 @@ class ComposableExtractAndBuild(IntegrationTestBase):
             graph_index = LexicalGraphIndex(
                 graph_store,
                 vector_store,
-                tenant_id='composable',
+                tenant_id=TENANT_ID,
                 indexing_config=extraction_config
             )
 
@@ -78,9 +102,9 @@ class ComposableExtractAndBuild(IntegrationTestBase):
 
             graph_index.extract_and_build(docs, show_progress=True)
 
-            tenant_store = MultiTenantGraphStore.wrap(graph_store, TenantId('composable'))
+            tenant_store = MultiTenantGraphStore.wrap(graph_store, TENANT_ID)
             classes = sorted(r['c'] for r in tenant_store.execute_query(
-                'MATCH (n:`__Entity__`) RETURN DISTINCT n.class AS c'
+                'MATCH (n:`__Entity__`) WHERE n.class IS NOT NULL RETURN DISTINCT n.class AS c'
             ))
             handler.add_output('entity_classes', classes)
 
@@ -105,5 +129,9 @@ class ComposableExtractAndBuild(IntegrationTestBase):
                     """Every stored entity class is a schema type"""
                     allowed = set(SCHEMA_TYPES) | {LOCAL_ENTITY_CLASSIFICATION}
                     self.assertTrue(set(classes) <= allowed, f'classes outside the schema: {set(classes) - allowed}')
+
+                def test_schema_filter_drops_an_injected_alien_entity(self):
+                    """An entity of a type outside the schema must not be stored"""
+                    self.assertNotIn(ALIEN, classes)
 
             handler.run_assertions(ComposableExtractAndBuildAssertions)
