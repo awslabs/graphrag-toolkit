@@ -139,6 +139,20 @@ class TestAJobNameSaysWhereItCameFrom:
                 != batch_job_name('x', RUN_ID, partition, 2))
 
 
+class TestAJobNameForARunThatKeepsNoRecord:
+
+    def test_it_is_the_prefix_the_timestamp_and_the_suffix(self):
+        name = batch_job_name('extract-topics', '20261216-112100', suffix='0-' + 'ab12' * 8)
+
+        assert name == 'extract-topics-20261216-112100-0-ab12ab12ab'
+
+    def test_a_long_prefix_is_cut_so_the_name_fits(self):
+        name = batch_job_name('extract-' + 'x' * 80, '20261216-112100', suffix='0-' + 'ab12' * 8)
+
+        assert len(name) == MAX_JOB_NAME
+        assert name.endswith('-20261216-112100-0-ab12ab12ab')
+
+
 class TestReadingWhatARunRecorded:
 
     def test_a_partition_with_no_record_reads_as_nothing(self):
