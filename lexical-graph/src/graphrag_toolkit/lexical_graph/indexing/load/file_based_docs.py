@@ -11,7 +11,7 @@ from typing import List, Any, Callable, Generator, Optional, Dict
 
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument, SourceType, source_documents_from_source_types
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
+from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
 from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
 from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY 
 
@@ -131,7 +131,7 @@ class FileBasedDocs(NodeHandler):
 
         This method modifies the `metadata` of the input `TextNode` and its
         relationships by removing any keys that are not in the allowed list
-        [PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY] or those not present in
+        [PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY] or those not present in
         `self.metadata_keys` (if defined). It retains only the permitted metadata
         keys within the node and its relationships.
 
@@ -144,7 +144,7 @@ class FileBasedDocs(NodeHandler):
         def filter(metadata:Dict):
             keys_to_delete = []
             for key in metadata.keys():
-                if key not in [PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY]:
+                if key not in [PROPOSITIONS_KEY, TOPICS_KEY, INDEX_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY]:
                     if self.metadata_keys is not None and key not in self.metadata_keys:
                         keys_to_delete.append(key)
             for key in keys_to_delete:

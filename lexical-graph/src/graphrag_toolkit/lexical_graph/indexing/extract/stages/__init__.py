@@ -6,3 +6,5 @@ from .local_proposition_stage import LocalPropositionStage
 from .llm_topic_extraction_stage import LLMTopicExtractionStage
 from .schema_filter_stage import SchemaFilterStage
 from .batch_stages import BatchLLMPropositionStage, BatchTopicExtractionStage
+from .custom_extraction_stage import CustomExtractionStage
+from .fallback_extraction_stage import FallbackExtractionStage

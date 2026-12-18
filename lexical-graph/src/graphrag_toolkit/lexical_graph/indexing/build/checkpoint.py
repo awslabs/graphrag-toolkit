@@ -10,6 +10,7 @@ from graphrag_toolkit.lexical_graph.tenant_id import TenantId
 from graphrag_toolkit.lexical_graph.indexing.node_handler import NodeHandler
 from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
 from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY
+from graphrag_toolkit.lexical_graph.indexing.constants import EXTRACTION_STATUS_KEY, EXTRACTION_STATUS_FAILED, EXTRACTION_STATUS_QUARANTINED
 
 from llama_index.core.schema import TransformComponent, BaseNode
 
@@ -148,7 +149,7 @@ class CheckpointWriter(NodeHandler):
         """
         for node in self.inner.accept(nodes, **kwargs):
             node_id = node.node_id
-            if [key for key in [INDEX_KEY] if key in node.metadata]:
+            if INDEX_KEY in node.metadata or node.metadata.get(EXTRACTION_STATUS_KEY) in (EXTRACTION_STATUS_FAILED, EXTRACTION_STATUS_QUARANTINED):
                 logger.debug(f'Non-checkpointable node [checkpoint: {self.checkpoint_name}, node_id: {node_id}, component: {type(self.inner).__name__}]') 
             else:
                 logger.debug(f'Checkpointable node [checkpoint: {self.checkpoint_name}, node_id: {node_id}, component: {type(self.inner).__name__}]') 
