@@ -154,6 +154,7 @@ def create_os_client(endpoint, is_sigv4_auth=True, **kwargs):
             A configured client instance for interacting with OpenSearch.
 
     """
+    # TODO(#407): support auth methods beyond SigV4 and basic auth
     if not is_sigv4_auth:
         auth = _basic_http_auth()
     else:
@@ -206,6 +207,7 @@ def create_os_async_client(endpoint, is_sigv4_auth=True, **kwargs):
     Returns:
         AsyncOpenSearch: An instantiated asynchronous OpenSearch client.
     """
+    # TODO(#407): support auth methods beyond SigV4 and basic auth
     if not is_sigv4_auth:
         auth = _basic_http_auth()
     else:
