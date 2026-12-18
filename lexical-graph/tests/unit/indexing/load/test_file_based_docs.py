@@ -274,3 +274,16 @@ class TestFileBasedDocsErrorHandling:
         """Verify docs() method returns self for chaining."""
         handler = FileBasedDocs(docs_directory=str(tmp_path))
         assert handler.docs() is handler
+
+
+class TestFileBasedDocsKeepsExtractionStatus:
+
+    def test_filter_keeps_the_extraction_status_keys(self):
+        """The extraction status and error must survive the metadata filter, so a reloaded quarantined node stays quarantined."""
+        from graphrag_toolkit.lexical_graph.indexing.constants import EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            handler = FileBasedDocs(docs_directory=temp_dir, metadata_keys=["source"])
+            node = TextNode(text="Test", id_="n1", metadata={EXTRACTION_STATUS_KEY: "quarantined", EXTRACTION_ERROR_KEY: "RuntimeError: x"})
+            filtered = handler._filter_metadata(node)
+            assert filtered.metadata == {EXTRACTION_STATUS_KEY: "quarantined", EXTRACTION_ERROR_KEY: "RuntimeError: x"}

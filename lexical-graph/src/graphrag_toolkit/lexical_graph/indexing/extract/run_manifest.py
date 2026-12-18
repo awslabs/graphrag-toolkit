@@ -72,17 +72,24 @@ def partition_id(node_ids, stage:str) -> str:
     return node_ids_hash([f'{stage}\x00{node_id}' for node_id in node_ids])
 
 
-def batch_job_name(prefix:str, run_id:str, partition:str, attempt:int, suffix:str='') -> str:
+def batch_job_name(prefix:str, run_id:str, partition:str='', attempt:Optional[int]=None, suffix:str='') -> str:
     """
     A job name saying which run, partition and attempt it belongs to, for the
     operator reading the console. A restart finds a job by its recorded ARN.
 
     The ids are shortened to fit Bedrock's limit, and the suffix keeps two
     submissions of one attempt apart, which Bedrock would otherwise refuse.
+    A run that keeps no record passes a timestamp as run_id and no partition
+    or attempt.
     """
-    tail = f'{_NOT_IN_A_JOB_NAME.sub("-", run_id).strip("-")[:20]}-{partition[:10]}-a{attempt}'
+    parts = [_NOT_IN_A_JOB_NAME.sub("-", run_id).strip("-")[:20]]
+    if partition:
+        parts.append(partition[:10])
+    if attempt is not None:
+        parts.append(f'a{attempt}')
     if suffix:
-        tail = f'{tail}-{_NOT_IN_A_JOB_NAME.sub("-", suffix).strip("-")[:12]}'
+        parts.append(_NOT_IN_A_JOB_NAME.sub("-", suffix).strip("-")[:12])
+    tail = '-'.join(parts)
     head = _NOT_IN_A_JOB_NAME.sub('-', prefix).strip('-')[:max(0, MAX_JOB_NAME - len(tail) - 1)]
 
     name = f'{head}-{tail}' if head else tail

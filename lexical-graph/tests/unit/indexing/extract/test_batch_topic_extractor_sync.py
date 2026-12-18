@@ -119,4 +119,5 @@ class TestBatchTopicExtractorSyncRunNonBatchExtractor:
             entity_classification_provider=entity_classification_provider,
             topic_provider=topic_provider,
             ontology_constraints="",
+            schema_constraints="",
         )

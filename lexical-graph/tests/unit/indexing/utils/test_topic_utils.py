@@ -517,6 +517,36 @@ Retry Service|Service
         predicates = [fact.predicate.value for s in statements for fact in s.facts]
         assert predicates == ["OWNED BY", "HAS SETTING", "RUNS AT"]
 
+    def test_complement_keeps_underscores(self):
+        """Verify an attribute value keeps its underscores while the attribute name is normalised."""
+        fact = self._parse().statements[0].facts[1]
+        assert (fact.predicate.value, fact.complement.value) == ("HAS SETTING", "MAX_RETRIES")
+
+    def test_unlisted_subject_fact_and_detail_keep_the_values(self):
+        """Verify a fact whose subject is not a listed entity keeps its subject and value verbatim in the fact and the detail."""
+        raw_text = """topic: Exports
+entities:
+Orders API|Service
+proposition: The Orders API writes exports to s3://example-exports/daily_orders/
+entity-attributes:
+Orders API|EXPORTS_TO|s3://example-exports/daily_orders/
+ORDERS_DB_JOB|WRITES_TO|s3://example-exports/daily_orders/
+"""
+        statement = self._parse(raw_text).statements[0]
+        assert [f.complement.value for f in statement.facts] == ["s3://example-exports/daily_orders/"] * 2
+        assert statement.facts[1].subject.value == "ORDERS_DB_JOB"
+        assert statement.details == ["ORDERS_DB_JOB WRITES TO s3://example-exports/daily_orders/"]
+
+    def test_detail_line_normalises_only_the_predicate(self):
+        """Verify a line that forms no fact normalises only its predicate and keeps the rest verbatim."""
+        raw_text = """topic: Exports
+proposition: The Orders API writes exports to s3://example-exports/daily_orders/
+entity-attributes:
+ORDERS_API|EXPORTS_TO|s3://example-exports/daily_orders/|nightly_run
+"""
+        statement = self._parse(raw_text).statements[0]
+        assert statement.details == ["ORDERS_API EXPORTS TO s3://example-exports/daily_orders/ nightly_run"]
+
     def test_entity_values_and_classifications_are_unchanged(self):
         """Verify entity parsing is unchanged by the topic and proposition fix."""
         entities = self._parse().entities

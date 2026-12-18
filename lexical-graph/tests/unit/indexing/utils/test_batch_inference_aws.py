@@ -11,6 +11,7 @@ Covers:
 """
 
 import os
+import re
 import uuid
 import pytest
 from unittest.mock import MagicMock, patch, call
@@ -113,6 +114,8 @@ class TestCreateAndRunBatchJob:
         names = self._submitted_names(prefix, 5)
 
         assert all(1 < len(name) <= MAX_JOB_NAME for name in names)
+        # The pattern in Bedrock's CreateModelInvocationJob reference.
+        assert all(re.fullmatch(r'[a-zA-Z0-9]{1,63}(-*[a-zA-Z0-9+\-.]){0,63}', name) for name in names)
         assert all(name.startswith(prefix[:20]) for name in names)
 
     def test_job_names_are_not_repeated_over_a_thousand_calls(self):

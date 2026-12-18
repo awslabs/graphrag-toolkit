@@ -19,7 +19,7 @@ from botocore.exceptions import ClientError
 from graphrag_toolkit.lexical_graph import BatchJobError
 from graphrag_toolkit.lexical_graph.utils import LLMCache
 from graphrag_toolkit.lexical_graph.indexing.extract.batch_config import BatchConfig
-from graphrag_toolkit.lexical_graph.indexing.extract.run_manifest import MAX_JOB_NAME
+from graphrag_toolkit.lexical_graph.indexing.extract.run_manifest import batch_job_name
 
 from llama_index.llms.bedrock_converse import BedrockConverse
 from llama_index.llms.anthropic.utils import blocks_to_anthropic_blocks
@@ -453,12 +453,7 @@ def create_and_run_batch_job(job_name_prefix:str,
     before the part of the work that can outlive the process.
     """
     try:
-        if not job_name:
-            # The suffix is a whole random id, which keeps directories and files
-            # apart but would push the name past what Bedrock accepts.
-            tail = f'{timestamp}-{batch_suffix[:12]}'
-            head = job_name_prefix[:max(0, MAX_JOB_NAME - len(tail) - 1)]
-            job_name = f'{head}-{tail}' if head else tail
+        job_name = job_name or batch_job_name(job_name_prefix, timestamp, suffix=batch_suffix)
 
         input_data_config = {
             's3InputDataConfig': {'s3Uri': f's3://{batch_config.bucket_name}/{input_key}'}

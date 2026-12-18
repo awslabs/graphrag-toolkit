@@ -203,6 +203,26 @@ class TestAJobAnEarlierRunCompleted:
         assert store.written[0].attempt == 1, 'recovering is not another attempt'
 
 
+class TestAJobAnEarlierBuildSubmitted:
+    """A restart goes by what the record holds, not by the names this build would make."""
+
+    def test_a_record_with_the_short_suffix_is_recovered(self, tmp_path):
+        old_suffix = '0-1a2b3'
+        store = _store(record=replace(
+            _record(SUBMITTED),
+            job_name=f'extract-topics-20261216-112100-{old_suffix}',
+            output_path=f'batch-topics/20261216-112100/{old_suffix}/outputs/',
+            input_filename=f'topic-extraction-20261216-112100-batch-{old_suffix}.jsonl',
+        ))
+        bedrock_client = Mock()
+        bedrock_client.get_model_invocation_job.return_value = {'status': 'Completed'}
+
+        results, submit = _run(_extractor(manifest_store=store, tmp_path=tmp_path), bedrock_client)
+
+        assert not submit.called
+        assert results == _extracted()
+
+
 class TestAJobThatDidNotComplete:
 
     @pytest.mark.parametrize('status', ['Failed', 'Stopped', 'Stopping', 'Expired', 'PartiallyCompleted'])
@@ -336,6 +356,19 @@ class TestAnOutputThatCannotBeUsed:
         extractor = _extractor(manifest_store=store, tmp_path=tmp_path)
 
         submit = self._run_with_output(extractor, self._completed_job(), results=_extracted(described))
+
+        assert submit.called
+        assert '-a2-' in submit.call_args.kwargs['job_name']
+
+    def test_an_output_that_repeats_a_record_in_place_of_another_is_resubmitted(self, tmp_path):
+        # Three records come back for three nodes, but c1 is not among them.
+        store = _store(record=_record(SUBMITTED))
+        extractor = _extractor(manifest_store=store, tmp_path=tmp_path)
+
+        submit = self._run_with_output(
+            extractor, self._completed_job(),
+            outputs=[[('c0', 'x'), ('c0', 'x'), ('c2', 'x')], _extracted()],
+        )
 
         assert submit.called
         assert '-a2-' in submit.call_args.kwargs['job_name']
@@ -483,6 +516,19 @@ class TestAFreshJobThatDescribesFewerNodesThanItWasGiven:
         store = _store(record=None)
 
         self._run_short(_extractor(manifest_store=store, tmp_path=tmp_path), described=2)
+
+        assert COMPLETE not in [r.state for r in store.written]
+
+    def test_a_repeated_record_does_not_stand_in_for_a_missing_one(self, tmp_path):
+        store = _store(record=None)
+        extractor = _extractor(manifest_store=store, tmp_path=tmp_path)
+
+        with (
+            patch(f'{MODULE}.create_and_run_batch_job'),
+            patch(f'{MODULE}.download_output_files'),
+            patch(f'{MODULE}.process_batch_output_sync', return_value=[('c0', 'x'), ('c0', 'x'), ('c2', 'x')]),
+        ):
+            list(extractor._process_single_batch(0, _nodes(), Mock(), Mock()))
 
         assert COMPLETE not in [r.state for r in store.written]
 
