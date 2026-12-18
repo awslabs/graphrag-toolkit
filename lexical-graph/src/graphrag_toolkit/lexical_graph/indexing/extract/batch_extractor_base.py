@@ -131,7 +131,9 @@ class BatchExtractorBase(BaseExtractor):
 
     def _describes_every_node(self, described:int, expected:int, partition:str, job_name:Optional[str]) -> bool:
         """
-        Whether a job's output answers for the whole partition. A node the
+        Whether a job's output answers for the whole partition. described is
+        the number of distinct record ids in the output, so a record that comes
+        back twice does not stand in for one that is missing. A node the
         output does not describe would be extracted as nothing, and a record
         marked complete means no restart comes back for it, so a short output
         is never recorded complete.
@@ -253,7 +255,7 @@ class BatchExtractorBase(BaseExtractor):
         except Exception as e:
             return self._resubmitting(record, f'Could not read the output of a completed job [error: {e!s}]', logging.WARNING)
 
-        if not self._describes_every_node(len(results), len(node_batch), record.partition_id, record.job_name):
+        if not self._describes_every_node(len({record_id for record_id, _ in results}), len(node_batch), record.partition_id, record.job_name):
             return None
 
         if self.batch_config.delete_on_success:
@@ -279,7 +281,7 @@ class BatchExtractorBase(BaseExtractor):
             attempt = recorded.attempt + 1 if recorded is not None else 1
 
             timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-            batch_suffix = f'{batch_index}-{uuid.uuid4().hex[:5]}'
+            batch_suffix = f'{batch_index}-{uuid.uuid4().hex}'
             input_filename = f'{self.description.lower()}-extraction-{timestamp}-batch-{batch_suffix}.jsonl'
 
             root_dir = os.path.join(self.batch_inference_dir, timestamp, batch_suffix)
@@ -375,7 +377,7 @@ class BatchExtractorBase(BaseExtractor):
             results = self._read_output(output_dir, input_filename, node_batch)
 
             # Left as submitted when the output is short, so a restart redoes it.
-            if partition and self._describes_every_node(len(results), len(node_batch), partition, submitted.get('job_name')):
+            if partition and self._describes_every_node(len({record_id for record_id, _ in results}), len(node_batch), partition, submitted.get('job_name')):
                 self.manifest_store.write(record(COMPLETE), s3_client)
 
             batch_end = time.time()
@@ -498,6 +500,7 @@ class BatchExtractorBase(BaseExtractor):
                 ) from e
 
         final_node_file_paths = []
+        extracted_node_file_paths = set()
 
         # 3 - Process results
         for results_generator in results_generators:
@@ -508,6 +511,15 @@ class BatchExtractorBase(BaseExtractor):
                 # on the way in. A read, but still a read of whatever path it names.
                 validate_id_segment(node_id, 'node_id')
                 node_file_path = join(temp_dir, f'{node_id}.json')
+
+                # A record that comes back twice is taken once. Without this, the second
+                # copy raises a KeyError at the del below, because the first one already
+                # removed the node from node_file_paths.
+                if node_file_path in extracted_node_file_paths:
+                    logger.warning(f'[{self.description} batch] Ignoring a repeated result for a node [node_id: {node_id}]')
+                    continue
+                extracted_node_file_paths.add(node_file_path)
+
                 node = next(self._get_nodes_from_temp_dir([node_file_path]))
 
                 node = self._update_node(node, { node.node_id: text })
@@ -522,7 +534,8 @@ class BatchExtractorBase(BaseExtractor):
         if len(node_file_paths.keys()) > 0:
             logger.debug(f'[{self.description} batch] {len(node_file_paths.keys())} nodes without extracted data')
 
-        for node_file_path in node_file_paths.keys():
+        # A copy of the keys, because each node leaves the dict as it is handled.
+        for node_file_path in list(node_file_paths.keys()):
             node = next(self._get_nodes_from_temp_dir([node_file_path]))
             node = self._update_node(node, { node.node_id: None })
             node = self._post_process_node(node, excluded_embed_metadata_keys, excluded_llm_metadata_keys)

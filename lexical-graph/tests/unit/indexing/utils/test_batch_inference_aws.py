@@ -11,6 +11,8 @@ Covers:
 """
 
 import os
+import re
+import uuid
 import pytest
 from unittest.mock import MagicMock, patch, call
 from botocore.exceptions import ClientError
@@ -81,6 +83,54 @@ class TestCreateAndRunBatchJob:
             )
             call_kwargs = bedrock.create_model_invocation_job.call_args[1]
             assert "vpcConfig" in call_kwargs
+
+    @staticmethod
+    def _submitted_names(prefix, calls, job_name=None):
+        from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import create_and_run_batch_job
+
+        bedrock = MagicMock()
+        bedrock.create_model_invocation_job.return_value = {"jobArn": "arn:aws:bedrock:us-east-1::job/abc"}
+        names = []
+
+        with patch(
+            "graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils.wait_for_job_completion"
+        ):
+            for i in range(calls):
+                create_and_run_batch_job(
+                    prefix, bedrock, "20261216-112100", f"{i % 3}-{uuid.uuid4().hex}",
+                    _make_batch_config(), "inputs/file.jsonl", "outputs/", "anthropic.claude-v3",
+                    job_name=job_name
+                )
+                names.append(bedrock.create_model_invocation_job.call_args[1]["jobName"])
+
+        return names
+
+    # The prefix is "extract-<description>s" for each description a batch extractor
+    # uses, plus one long enough to need cutting.
+    @pytest.mark.parametrize("prefix", ["extract-propositions", "extract-topics", "extract-" + "x" * 80])
+    def test_a_job_name_given_no_name_fits_what_bedrock_accepts(self, prefix):
+        from graphrag_toolkit.lexical_graph.indexing.extract.run_manifest import MAX_JOB_NAME
+
+        names = self._submitted_names(prefix, 5)
+
+        assert all(1 < len(name) <= MAX_JOB_NAME for name in names)
+        # The pattern in Bedrock's CreateModelInvocationJob reference.
+        assert all(re.fullmatch(r'[a-zA-Z0-9]{1,63}(-*[a-zA-Z0-9+\-.]){0,63}', name) for name in names)
+        assert all(name.startswith(prefix[:20]) for name in names)
+
+    def test_job_names_are_not_repeated_over_a_thousand_calls(self):
+        names = self._submitted_names("extract-propositions", 1000)
+
+        assert len(set(names)) == 1000
+
+    @pytest.mark.parametrize("prefix", ["extract-propositions", "extract-topics"])
+    def test_a_name_made_from_a_run_id_is_sent_as_it_is_and_fits(self, prefix):
+        from graphrag_toolkit.lexical_graph.indexing.extract.run_manifest import MAX_JOB_NAME, batch_job_name
+
+        given = batch_job_name(prefix, "a-long-run-id-of-some-length", "p" * 16, 12, suffix=f"0-{uuid.uuid4().hex}")
+
+        assert self._submitted_names(prefix, 1, job_name=given) == [given]
+        assert len(given) <= MAX_JOB_NAME
 
     def test_client_error_raises_batch_job_error(self):
         from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import create_and_run_batch_job
