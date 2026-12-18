@@ -3,6 +3,7 @@
 
 import logging
 from typing import List
+from urllib.parse import urlparse
 
 from graphrag_toolkit.lexical_graph.storage.vector import VectorIndex, VectorIndexFactoryMethod, to_embedded_query
 
@@ -43,19 +44,27 @@ class OpenSearchVectorIndexFactory(VectorIndexFactoryMethod):
                 names and endpoint configuration, or None if no suitable endpoint is found.
         """
         endpoint = None
+        is_sigv4_auth = True
         if vector_index_info.startswith(OPENSEARCH_SERVERLESS):
             endpoint = vector_index_info[len(OPENSEARCH_SERVERLESS):]
+            if not endpoint:
+                raise ValueError(f'Empty endpoint in OpenSearch Serverless vector store connection info: {vector_index_info}')
             if not endpoint.startswith('https://') and not endpoint.startswith('http://'):
                 endpoint = f'https://{endpoint}'
-        elif vector_index_info.startswith('https://') and vector_index_info.endswith(OPENSEARCH_SERVERLESS_DNS):
+        elif vector_index_info.startswith('https://') and (urlparse(vector_index_info).hostname or '').endswith(OPENSEARCH_SERVERLESS_DNS):
             endpoint = vector_index_info
+        elif vector_index_info.startswith('https://') or vector_index_info.startswith('http://'):
+            endpoint = vector_index_info
+            is_sigv4_auth = False
         if endpoint:
+            # The URL decides is_sigv4_auth; drop a caller-supplied duplicate.
+            kwargs.pop('is_sigv4_auth', None)
             try:
                 from graphrag_toolkit.lexical_graph.storage.vector.opensearch_vector_indexes import OpenSearchIndex
-                logger.debug(f'Opening OpenSearch vector indexes [index_names: {index_names}, endpoint: {endpoint}]')
-                return [OpenSearchIndex.for_index(index_name, endpoint, **kwargs) for index_name in index_names]
+                logger.debug(f'Opening OpenSearch vector indexes [index_names: {index_names}, endpoint: {endpoint}, is_sigv4_auth: {is_sigv4_auth}]')
+                return [OpenSearchIndex.for_index(index_name, endpoint, is_sigv4_auth=is_sigv4_auth, **kwargs) for index_name in index_names]
             except ImportError as e:
                 raise e
-                  
+
         else:
             return None
