@@ -12,7 +12,9 @@ from llama_index.llms.bedrock_converse import BedrockConverse
 from graphrag_toolkit.lexical_graph import ExtractionConfig
 from graphrag_toolkit.lexical_graph.lexical_graph_index import LexicalGraphIndex
 from graphrag_toolkit.lexical_graph.utils.llm_cache import LLMCache
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY
+from graphrag_toolkit.lexical_graph.indexing.constants import (
+    PROPOSITIONS_KEY, TOPICS_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
+)
 from graphrag_toolkit.lexical_graph.indexing.extract import (
     ExtractionStage, ExtractionSchema, EntityTypeConfig,
     LLMPropositionStage, LLMTopicExtractionStage
@@ -241,6 +243,43 @@ class TestCustomPipelineIntegration:
 
         with pytest.raises(ValueError, match='ontology'):
             LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=extraction_config))
+
+
+def _language_from_metadata(node):
+    return {'language': node.metadata['doc_language']}
+
+
+class TestInitialMetadataKeys:
+
+    def configure(self, **kwargs):
+        from graphrag_toolkit.lexical_graph.indexing.extract import CustomExtractionStage
+        from graphrag_toolkit.lexical_graph.lexical_graph_index import IndexingConfig
+
+        stage = CustomExtractionStage(
+            extractor_fn=_language_from_metadata, input_keys=['doc_language'], output_keys=['language']
+        )
+        config = ExtractionConfig.from_stages(stages=[stage], **kwargs)
+        _, components = LexicalGraphIndex._configure_extraction_pipeline(Mock(), IndexingConfig(extraction=config))
+        return components
+
+    @pytest.mark.parametrize('key', [EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY])
+    def test_cleared_metadata_cannot_be_declared(self, key):
+        with pytest.raises(ValueError, match='initial_keys'):
+            self.configure(initial_keys=['doc_language', key])
+
+    def test_stage_reads_declared_document_metadata(self):
+        from llama_index.core.schema import TextNode
+
+        components = self.configure(initial_keys=['doc_language'])
+        nodes = [TextNode(text='hello', metadata={'doc_language': 'en'})]
+        for component in components:
+            nodes = component(nodes)
+        assert nodes[0].metadata['language'] == 'en'
+
+    @pytest.mark.parametrize('kwargs', [{}, {'initial_keys': ['other']}])
+    def test_undeclared_input_is_still_rejected(self, kwargs):
+        with pytest.raises(ValueError, match='doc_language'):
+            self.configure(**kwargs)
 
 
 class _KeysStage(ExtractionStage):

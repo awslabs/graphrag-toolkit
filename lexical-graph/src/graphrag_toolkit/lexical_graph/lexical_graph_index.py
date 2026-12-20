@@ -20,7 +20,9 @@ from graphrag_toolkit.lexical_graph.storage.vector import MultiTenantVectorStore
 from graphrag_toolkit.lexical_graph.indexing.extract import BatchConfig
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler
 from graphrag_toolkit.lexical_graph.indexing import sink
-from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS
+from graphrag_toolkit.lexical_graph.indexing.constants import (
+    PROPOSITIONS_KEY, TOPICS_KEY, DEFAULT_ENTITY_CLASSIFICATIONS, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
+)
 from graphrag_toolkit.lexical_graph.indexing.extract import PREFERRED_VALUES_PROVIDER_TYPE, default_preferred_values
 from graphrag_toolkit.lexical_graph.indexing.extract import LLMPropositionExtractor, BatchLLMPropositionExtractorSync
 from graphrag_toolkit.lexical_graph.indexing.extract import TopicExtractor, BatchTopicExtractorSync
@@ -138,6 +140,7 @@ class ExtractionConfig():
         self.extract_propositions_prompt_template = extract_propositions_prompt_template
         self.extract_topics_prompt_template = extract_topics_prompt_template
         self.extraction_filters = FilterConfig(extraction_filters)
+        self.initial_keys = None
         self.stages = None
         self.schema = None
         if extraction_llm is not None:
@@ -151,7 +154,8 @@ class ExtractionConfig():
             self._validate_ontology_combination()
 
     @classmethod
-    def from_stages(cls, stages: List['ExtractionStage'], schema: Optional['ExtractionSchema'] = None):
+    def from_stages(cls, stages: List['ExtractionStage'], schema: Optional['ExtractionSchema'] = None,
+                    *, initial_keys: Optional[List[str]] = None):
         """Create config with a custom composable extraction pipeline.
 
         When using custom stages, configure extraction behavior (LLM, prompts,
@@ -163,11 +167,16 @@ class ExtractionConfig():
                 `strict=True`, a SchemaFilterStage is added after the last stage unless
                 `stages` already has one. The schema is set on the stage instances, so
                 build new stages for each config rather than reusing them.
+            initial_keys: Metadata keys already present on nodes entering the stages.
+                Declaring a key does not supply its value.
 
         Returns:
             ExtractionConfig configured for custom pipeline execution.
         """
         config = cls()
+        if initial_keys and {EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY}.intersection(initial_keys):
+            raise ValueError('initial_keys cannot include extraction status or error keys cleared before the stages')
+        config.initial_keys = initial_keys
         config.stages = stages
         config.schema = schema
         return config
@@ -484,7 +493,7 @@ class LexicalGraphIndex():
                     'these on the stage instances instead, or remove the stages to use them.'
                 )
             schema = config.extraction.schema
-            builder = PipelineBuilder()
+            builder = PipelineBuilder(initial_keys=config.extraction.initial_keys)
             for stage in config.extraction.stages:
                 if schema:
                     stage.with_schema(schema)
