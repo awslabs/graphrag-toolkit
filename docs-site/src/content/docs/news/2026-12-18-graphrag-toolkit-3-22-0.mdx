@@ -5,98 +5,21 @@ tags:
   - release
   - lexical-graph
   - byokg
-excerpt: Batch extraction now runs with a job queue by default. This release also adds a composable extraction pipeline, OpenSearch vector store support, and Bolt reads for Neptune Database.
+excerpt: Batch extraction now runs from a job queue by default. This release also adds a composable extraction pipeline, OpenSearch vector stores and Bolt reads for Neptune Database.
 ---
 
-Version 3.22.0 of `graphrag-lexical-graph` and `graphrag-byokg` is out. The notes below list what changed since `graphrag-lexical-graph` 3.21.1 and `graphrag-byokg` 3.21.0. The full list is in the [GitHub releases](https://github.com/awslabs/graphrag-toolkit/releases).
+Version 3.22.0 of `graphrag-lexical-graph` and `graphrag-byokg` is out.
 
-## Queue-based batch extraction
+## Highlights
 
-Since 3.22.0, [batch extraction](/graphrag-toolkit/lexical-graph/batch-extraction/) schedules Amazon Bedrock batch jobs from a queue by default. This section explains why, shows a live benchmark, and lists what changes for you.
+- **Queue-based batch extraction is the default.** Each Bedrock batch job starts on the first free slot. Set `scheduling='waves'` to keep the old behavior. See [Queue scheduling](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/#queue-scheduling).
+- **Composable extraction pipeline.** Build extraction from independent stages, with custom and fallback stages. See [Composable extraction pipeline](/graphrag-toolkit/lexical-graph/composable-extraction-pipeline-usage/).
+- **OpenSearch vector store.** Use OpenSearch, wherever it runs, next to Amazon OpenSearch Serverless. See [OpenSearch vector store](/graphrag-toolkit/lexical-graph/vector-store-opensearch-serverless/).
+- **Bolt reads for Neptune Database.** Opt in with `neptune-db+bolt://`. See [Running reads over Bolt](/graphrag-toolkit/lexical-graph/graph-store-neptune-db/#running-reads-over-bolt).
+- **BM25 ranking in BYOKG-RAG.** Optional keyword ranking for `TextTripletRetriever`. See [Graph retrievers](/graphrag-toolkit/byokg-rag/graph-retrievers/).
 
-### Why a queue
+## Fixes
 
-With waves, a group of documents must finish before the next group starts. A topic job also waits for the proposition jobs in its worker. When one job is slower than the others, the other slots sit idle until it ends.
+Smaller default batch jobs, waiting for Bedrock quota instead of failing, safer batch job names, and fixes to Cypher lookups, S3 Vectors errors and local BYOKG stores.
 
-With a queue, there is one pool of job slots and one queue for each extraction stage. A free slot takes the next job at once, and a job moves to the next stage as soon as the job before it ends. No job waits for a job it does not depend on.
-
-### Go back to waves
-
-Set `scheduling='waves'` in `BatchConfig`:
-
-```python
-batch_config = BatchConfig(
-    role_arn=batch_inference_role,
-    region=aws_region_name,
-    bucket_name=s3_results_bucket,
-    max_batch_size=3000,
-    scheduling='waves',
-)
-```
-
-The default is `'queue'` when every component after chunking is a batch extractor, and `'waves'` otherwise. See [Queue scheduling](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/#queue-scheduling) and the `scheduling` entry in [Configuring batch extraction](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/).
-
-### Benchmark
-
-We ran the same extraction four ways on AWS.
-
-- Dataset: CUAD, 100 documents, 7,691 records
-- Model: Amazon Nova Lite
-- Job slots: 2
-- Region: us-west-2
-
-| Mode | Time | Bedrock jobs |
-|---|---|---|
-| Waves (run alone, in the morning) | 219 min | 36 |
-| Waves with auto-tuning | 179 min | 36 |
-| Queue | 175 min | 34 |
-| Queue with auto-tuning | 179 min | 34 |
-
-Each Bedrock job took about 9.5 minutes in every mode. The outputs matched within 2 percent for propositions, topics and statements, and the records were identical.
-
-#### How to read these numbers
-
-- The queue was at least as fast as auto-tuning, and about 20 percent faster than plain waves.
-- The plain waves run was in a different time window from the other three. Part of its gap is not from the queue.
-- Here every job took about the same time, so slots had little idle time to recover. A queue helps most when job times are uneven.
-- A simulation with uneven job times gave runs 19 to 50 percent shorter than fixed waves. The durations in that simulation were assumed, not measured.
-
-### What changes for you
-
-- **Output order.** Documents come back in the order their jobs finish. A source can come back in several pieces, and the last piece ends the source. Storage keyed by source id, such as `S3BasedDocs`, accepts the pieces in any order.
-- **One timestamp.** The extract timestamp is taken once per run.
-- **Threads.** Jobs run on threads in the process that calls `extract`, so `extraction_num_workers` no longer starts processes for batch extraction.
-- **Runs started before the upgrade.** A run that started before you upgraded continues in waves.
-- **Auto-tuning.** With a queue, auto-tuning only sets the number of slots to `extraction_num_workers`.
-
-For the full list, including quota, failures and restarts, read [Queue scheduling](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/#queue-scheduling).
-
-## Lexical graph
-
-### Batch extraction
-
-- **Queue scheduling is the default.** Each batch job starts on the first free slot and moves to the next extractor as soon as it finishes. Set `scheduling='waves'` to keep the old behavior. See [Queue-based batch extraction](#queue-based-batch-extraction) above for the reasons, a benchmark and what changes for you (#783).
-- **Smaller default jobs.** The default `max_batch_size` is now 3,000 records instead of 25,000, so a job is less likely to hit Bedrock's 24-hour limit. See [Configuring batch extraction](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/) (#759).
-- **Quota waits.** When your Bedrock quota for in-progress batch jobs is full, the extractor waits for a free slot instead of failing the run (#771).
-- **Extractor fixes.** The batch extractors no longer fail with a dictionary-size error, no longer repeat record ids, and keep Bedrock job names within the length limit (#782). A failed run that has no `run_id` now says that its completed jobs are lost (#763).
-- **Build stage.** The build stage reuses its worker pool across batches (#757).
-
-### Composable extraction pipeline
-
-Build extraction from independent stages, add your own per-node logic with `CustomExtractionStage`, and retry failed nodes with `FallbackExtractionStage`. See [Composable extraction pipeline](/graphrag-toolkit/lexical-graph/composable-extraction-pipeline-usage/) (#742, #743).
-
-### Stores
-
-- **OpenSearch vector store.** Use OpenSearch, wherever it runs, as a vector store next to Amazon OpenSearch Serverless. See [OpenSearch vector store](/graphrag-toolkit/lexical-graph/vector-store-opensearch-serverless/) (#397).
-- **Bolt reads for Neptune Database.** Start the connection string with `neptune-db+bolt://` to run reads over Bolt. Writes stay on HTTPS, and HTTPS stays the default. See [Running reads over Bolt](/graphrag-toolkit/lexical-graph/graph-store-neptune-db/#running-reads-over-bolt) (#770).
-- **S3 Vectors.** A missing S3 vector bucket now raises a clear error, and the docs are corrected. See [S3 Vectors](/graphrag-toolkit/lexical-graph/vector-store-s3-vectors/) (#768).
-
-### Other fixes
-
-- Colons and underscores are kept in extracted topic and statement text (#767).
-- Cypher lookups for statements and multi-entity search label and anchor their nodes (#760, #761).
-
-## BYOKG-RAG
-
-- **BM25 ranking.** `TextTripletRetriever` can rank triplets with BM25 over their words and fuse that ranking with the embedding ranking. It is off by default. See [Graph retrievers](/graphrag-toolkit/byokg-rag/graph-retrievers/) (#728).
-- **Local store fixes.** `LocalKGStore.nodes()` now returns nodes that only appear as the destination of a triplet (#653). `LocalFaissDenseIndex` no longer returns padding slots as hits, and `reset()` clears its vectors (#651).
+The full list is in the [GitHub releases](https://github.com/awslabs/graphrag-toolkit/releases).
