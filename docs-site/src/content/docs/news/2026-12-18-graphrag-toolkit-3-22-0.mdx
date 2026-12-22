@@ -1,0 +1,41 @@
+---
+title: GraphRAG Toolkit 3.22.0
+date: 2026-12-18T12:00:00Z
+tags:
+  - release
+  - lexical-graph
+  - byokg
+excerpt: Batch extraction now runs with a job queue by default. This release also adds a composable extraction pipeline, OpenSearch vector store support, and Bolt reads for Neptune Database.
+---
+
+Version 3.22.0 of `graphrag-lexical-graph` and `graphrag-byokg` is out. The notes below list what changed since `graphrag-lexical-graph` 3.21.1 and `graphrag-byokg` 3.21.0. The full list is in the [GitHub releases](https://github.com/awslabs/graphrag-toolkit/releases).
+
+## Lexical graph
+
+### Batch extraction
+
+- **Queue scheduling is the default.** Each batch job starts on the first free slot and moves to the next extractor as soon as it finishes. Set `scheduling='waves'` to keep the old behavior. Read [Queue-based batch extraction](/graphrag-toolkit/news/2026-12-22-queue-based-batch-extraction/) for the reasons and a benchmark, and [Queue scheduling](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/#queue-scheduling) for the settings (#783).
+- **Smaller default jobs.** The default `max_batch_size` is now 3,000 records instead of 25,000, so a job is less likely to hit Bedrock's 24-hour limit. See [Configuring batch extraction](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/) (#759).
+- **Quota waits.** When your Bedrock quota for in-progress batch jobs is full, the extractor waits for a free slot instead of failing the run (#771).
+- **Extractor fixes.** The batch extractors no longer fail with a dictionary-size error, no longer repeat record ids, and keep Bedrock job names within the length limit (#782). A failed run that has no `run_id` now says that its completed jobs are lost (#763).
+- **Build stage.** The build stage reuses its worker pool across batches (#757).
+
+### Composable extraction pipeline
+
+Build extraction from independent stages, add your own per-node logic with `CustomExtractionStage`, and retry failed nodes with `FallbackExtractionStage`. See [Composable extraction pipeline](/graphrag-toolkit/lexical-graph/composable-extraction-pipeline-usage/) (#742, #743).
+
+### Stores
+
+- **OpenSearch vector store.** Use OpenSearch, wherever it runs, as a vector store next to Amazon OpenSearch Serverless. See [OpenSearch vector store](/graphrag-toolkit/lexical-graph/vector-store-opensearch-serverless/) (#397).
+- **Bolt reads for Neptune Database.** Start the connection string with `neptune-db+bolt://` to run reads over Bolt. Writes stay on HTTPS, and HTTPS stays the default. See [Running reads over Bolt](/graphrag-toolkit/lexical-graph/graph-store-neptune-db/#running-reads-over-bolt) (#770).
+- **S3 Vectors.** A missing S3 vector bucket now raises a clear error, and the docs are corrected. See [S3 Vectors](/graphrag-toolkit/lexical-graph/vector-store-s3-vectors/) (#768).
+
+### Other fixes
+
+- Colons and underscores are kept in extracted topic and statement text (#767).
+- Cypher lookups for statements and multi-entity search label and anchor their nodes (#760, #761).
+
+## BYOKG-RAG
+
+- **BM25 ranking.** `TextTripletRetriever` can rank triplets with BM25 over their words and fuse that ranking with the embedding ranking. It is off by default. See [Graph retrievers](/graphrag-toolkit/byokg-rag/graph-retrievers/) (#728).
+- **Local store fixes.** `LocalKGStore.nodes()` now returns nodes that only appear as the destination of a triplet (#653). `LocalFaissDenseIndex` no longer returns padding slots as hits, and `reset()` clears its vectors (#651).

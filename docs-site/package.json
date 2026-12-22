@@ -16,7 +16,8 @@
     "astro": "7.5.2",
     "react": "^19.2.8",
     "react-dom": "^19.3.1",
-    "sharp": "^0.35.6"
+    "sharp": "^0.35.6",
+    "starlight-blog": "^0.31.1"
   },
   "overrides": {
     "postcss": "^8.5.10",
