@@ -7,7 +7,7 @@ llama-index-readers-s3>=0.7.0
 psycopg2-binary>=2.9.13
 pgvector>=0.5.1
 sentence-transformers>=6.3.0
-torch>=2.14.1
+torch>=2.16.0
 aiobotocore>=3.10.0
 # uvx runs the Amazon Neptune MCP server for the BYOKG graph-query baseline in its own environment.
 uv>=0.14.0
