@@ -33,7 +33,7 @@ config = ExtractionConfig.from_stages(
 )
 ```
 
-`PipelineBuilder.add()` checks that each stage's required inputs are produced by an earlier stage and raises a `ValueError` if not. With `from_stages()`, that check runs when `LexicalGraphIndex` builds the pipeline, before any extraction.
+`PipelineBuilder.add()` checks that each required input is declared in `initial_keys` or produced by an earlier stage and raises a `ValueError` if not. With `from_stages()`, that check runs when `LexicalGraphIndex` builds the pipeline, before any extraction.
 
 ## Available Stages
 
@@ -210,7 +210,22 @@ class MyCustomStage(ExtractionStage):
         return 'custom'
 ```
 
-The `PipelineBuilder` validates that `input_keys()` are available (from initial context or prior stages' `output_keys()`) before the pipeline runs. This catches wiring errors at build time.
+If a stage reads metadata already present on each incoming node, declare those keys when building the config. For example, a stage with `input_keys=['doc_language']` can read `node.metadata['doc_language']` with this configuration:
+
+```python
+from graphrag_toolkit.lexical_graph import ExtractionConfig
+from graphrag_toolkit.lexical_graph.indexing.extract import CustomExtractionStage
+
+def read_language(node):
+    return {'language': node.metadata['doc_language']}
+
+language_stage = CustomExtractionStage(
+    extractor_fn=read_language, input_keys=['doc_language'], output_keys=['language']
+)
+config = ExtractionConfig.from_stages(stages=[language_stage], initial_keys=['doc_language'])
+```
+
+This declaration lets the pipeline validate stage inputs before extraction. It does not populate metadata or check individual nodes. Make sure each node carries the declared keys after chunking. The pipeline clears its extraction status and error keys before running stages, so these two keys cannot be declared.
 
 ## Backward Compatibility
 
