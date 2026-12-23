@@ -6,7 +6,8 @@ import json
 import pytest
 
 from benchmarks.utils.graph_query_agent import (
-    LAST_TURN, QUERY_TOOL, AgentError, GraphQueryAgent, parse_answers, read_only_violation,
+    LAST_TURN, QUERY_TOOL, AgentError, GraphQueryAgent, neptune_server_env, parse_answers,
+    read_only_violation,
 )
 
 
@@ -59,6 +60,10 @@ class TestReadOnly:
         'MATCH (n)-[:`create.thing`]->(m) RETURN m.name',              # keyword inside a backtick name
         "MATCH (n) // DELETE everything\nRETURN n LIMIT 1",            # keyword in a comment
         'MATCH (n:Entity) WHERE n.name STARTS WITH "Pat" RETURN n.name',
+        'MATCH (n) RETURN n.name AS RESET',                            # keyword glued after a letter
+        'MATCH (n) RETURN n SKIP 1 OFFSET 2', 'MATCH (ASSET) RETURN ASSET LIMIT 1',
+        'MATCH (xSET) RETURN xSET', 'MATCH (_SET) RETURN _SET', 'MATCH (n) RETURN n.setting',
+        'MATCH (n)-[:`set.by`]->(m) RETURN m.name',
     ])
     def test_reads_pass(self, query):
         assert read_only_violation(query) is None
@@ -67,9 +72,27 @@ class TestReadOnly:
         ("CREATE (:Entity {name: 'x'})", 'CREATE'), ("match (n) detach delete n", 'DETACH'),
         ("MATCH (n) SET n.name = 'x'", 'SET'), ("MERGE (n:Entity {name: 'x'})", 'MERGE'),
         ("CALL neptune.load({source: 's3://b/k'})", 'CALL'), ('MATCH (n) REMOVE n.name', 'REMOVE'),
+        # A digit is a word character, so there is no \\b between it and the keyword.
+        ("MATCH (n) RETURN n LIMIT 1SET n.x='y'", 'SET'), ('MATCH (n) RETURN n LIMIT 1CALL neptune.load({})', 'CALL'),
+        ("MATCH (n) RETURN n LIMIT 1MERGE (m:Entity {name: 'x'})", 'MERGE'), ('MATCH (n) RETURN n LIMIT 1LOAD x', 'LOAD'),
+        ('MATCH (n) RETURN n LIMIT 1DELETE n', 'DELETE'), ('MATCH (n) RETURN n LIMIT 1REMOVE n.x', 'REMOVE'),
+        ("MATCH (n) RETURN n LIMIT 1CREATE (:Entity {name: 'x'})", 'CREATE'), ('MATCH (n) RETURN n LIMIT 1DROP x', 'DROP'),
+        ('MATCH (n) RETURN n LIMIT 1FOREACH (x IN [1] | SET n.x = x)', 'FOREACH'),
+        ('MATCH (n) RETURN n LIMIT 9DETACH DELETE n', 'DETACH'), ('MATCH (n) RETURN n LIMIT 2CALL db.x()', 'CALL'),
     ])
     def test_writes_and_procedures_are_named(self, query, clause):
         assert read_only_violation(query) == clause
+
+
+class TestServerEnv:
+    def test_passes_credentials_and_settings_but_not_other_secrets(self):
+        source = {'PATH': '/bin', 'HOME': '/h', 'AWS_PROFILE': 'p', 'AWS_ACCESS_KEY_ID': 'k', 'AWS_SECRET_ACCESS_KEY': 's',
+                  'AWS_SESSION_TOKEN': 't', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI': '/c', 'AWS_WEB_IDENTITY_TOKEN_FILE': '/f',
+                  'UV_CACHE_DIR': '/u', 'HTTPS_PROXY': 'http://p', 'SSL_CERT_FILE': '/c.pem', 'LANG': 'C', 'TMPDIR': '/t',
+                  'SOME_OTHER_SECRET': 'x', 'GITHUB_TOKEN': 'g', 'AWS_REGION': 'eu-west-1'}
+        env = neptune_server_env(source, NEPTUNE_ENDPOINT='neptune-graph://g-1', AWS_REGION='us-west-2')
+        assert env == {**{k: v for k, v in source.items() if k not in ('SOME_OTHER_SECRET', 'GITHUB_TOKEN')},
+                       'NEPTUNE_ENDPOINT': 'neptune-graph://g-1', 'AWS_REGION': 'us-west-2'}
 
 
 def test_answers_parse_like_byokg():

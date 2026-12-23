@@ -953,7 +953,8 @@ def run_graph_query_baseline(dataset: str, graph: Dict[str, Any], data_sha256: D
                              base_config: Dict[str, Any]) -> Dict[str, Any]:
     """run_benchmark's path for the LLM + graph-query baseline: one setting, scored and
     written like BYOKG's, and a check after the runs that the graph is unchanged."""
-    from benchmarks.utils.graph_query_agent import NEPTUNE_MCP_COMMAND, SYSTEM_PROMPT, GraphQueryAgent
+    from benchmarks.utils.graph_query_agent import (
+        NEPTUNE_MCP_COMMAND, SYSTEM_PROMPT, GraphQueryAgent, neptune_server_env)
     from benchmarks.utils.mcp_stdio import McpStdioClient
 
     spec = DATASETS[dataset]
@@ -969,8 +970,8 @@ def run_graph_query_baseline(dataset: str, graph: Dict[str, Any], data_sha256: D
     os.makedirs(tag_dir, exist_ok=True)
     # One attempt per query: the server's boto3 client would otherwise resend a query
     # that outruns its 60 s read timeout while the first copy keeps a graph worker busy.
-    env = {**os.environ, 'NEPTUNE_ENDPOINT': config.graph, 'AWS_REGION': region_name,
-           'AWS_DEFAULT_REGION': region_name, 'AWS_MAX_ATTEMPTS': '1', 'FASTMCP_LOG_LEVEL': 'ERROR'}
+    env = neptune_server_env(os.environ, NEPTUNE_ENDPOINT=config.graph, AWS_REGION=region_name,
+                             AWS_DEFAULT_REGION=region_name, AWS_MAX_ATTEMPTS='1', FASTMCP_LOG_LEVEL='ERROR')
     with McpStdioClient(NEPTUNE_MCP_COMMAND, env=env, stderr_path=os.path.join(tag_dir, 'mcp-server.log')) as tools:
         # BYOKG's output cap and retries, so throttling or long answers don't favor one arm.
         max_tokens, max_retries = counter.max_new_tokens, counter.max_retries  # BedrockGenerator's

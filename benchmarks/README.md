@@ -338,6 +338,26 @@ graph neither empty nor marked, so every rerun is refused until you reset the gr
 endpoint (IAM-authenticated). For a private one, the notebook needs a VPC and the graph a
 private endpoint.
 
+**Read-only.** The harness's write-clause check is a guard, not a boundary: the model writes the
+queries, and neither Neptune Analytics nor Neptune Database has a per-query read-only mode. The
+MCP server gets only the AWS credential, proxy and `uv` variables from your shell, but it still
+runs as your AWS identity. To make the graph read-only, run it under a role that cannot write:
+`neptune-graph:ReadDataViaQuery`, `neptune-graph:GetGraph` and `neptune-graph:GetGraphSummary`
+for Neptune Analytics, or `neptune-db:ReadDataViaQuery` and `neptune-db:GetGraphSummary` for
+Neptune Database. The harness's own load step (`CALL neptune.load`) needs write access, so use
+a separate role for the MCP server (for example through `AWS_PROFILE`).
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["neptune-graph:ReadDataViaQuery", "neptune-graph:GetGraph", "neptune-graph:GetGraphSummary"],
+    "Resource": "arn:aws:neptune-graph:<region>:<account-id>:graph/<graph-id>"
+  }]
+}
+```
+
 **Expected runtime and cost.** Questions run one at a time, and each runs once per
 `single_best_match` setting per repeat — 6 times with the defaults. Measured with Claude
 Haiku 4.5 (`TEST_RESPONSE_LLM=us.anthropic.claude-haiku-4-5-20251001-v1:0`): wall clock

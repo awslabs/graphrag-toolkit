@@ -1663,14 +1663,18 @@ class TestGraphQueryBaselineWiring:
         assert [c['modelId'] for c in bedrock.calls[:2]] == ['fake-model', 'fake-model'], "BYOKG's model"
         assert prepared[0][-2] == AGENT_ON and prepared[0][4] == 's3://bucket/byokg-data/'
 
-    def test_the_official_server_gets_the_graph_and_region(self, baseline):
+    def test_the_official_server_gets_the_graph_and_region(self, baseline, monkeypatch):
         run, bedrock, _, _, tmp_path = baseline
+        monkeypatch.setenv('SOME_OTHER_SECRET', 'x')
+        monkeypatch.setenv('AWS_ACCESS_KEY_ID', 'AKIAEXAMPLE')
         report = run()
         (started,) = FakeMcp.started
         assert started['command'][-1] == 'awslabs.amazon-neptune-mcp-server'
         assert 'awslabs.amazon-neptune-mcp-server==1.1.1' in started['command']
         assert (started['env']['NEPTUNE_ENDPOINT'], started['env']['AWS_REGION'],
                 started['env']['AWS_MAX_ATTEMPTS']) == ('neptune-graph://g-0123456789', 'us-west-2', '1')
+        assert started['env']['AWS_ACCESS_KEY_ID'] == 'AKIAEXAMPLE' and 'PATH' in started['env']
+        assert 'SOME_OTHER_SECRET' not in started['env']
         assert started['stderr_path'].endswith('graph-query-agent/mcp-server.log')
         assert report['provenance']['graph_query_agent']['server_info']['version'] == '1.1.1'
         agent_prov = report['provenance']['graph_query_agent']

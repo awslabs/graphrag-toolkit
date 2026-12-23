@@ -14,7 +14,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .mcp_stdio import McpTimeout
 
@@ -27,10 +27,32 @@ NEPTUNE_MCP_COMMAND = ('uvx', '--from', 'awslabs.amazon-neptune-mcp-server==1.1.
                        '--with', 'mcp[cli]==2.0.1', 'awslabs.amazon-neptune-mcp-server')
 QUERY_TOOL = 'run_opencypher_query'
 
+# What the MCP server process may inherit: AWS credential sources, the launcher's own
+# settings (uvx, proxies, certificates) and the basics. Nothing else from the shell.
+_SERVER_ENV_EXACT = frozenset({'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TZ',
+                               'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
+                               'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
+                               'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE'})
+_SERVER_ENV_PREFIXES = ('AWS_', 'UV_', 'LC_', 'XDG_')
+
+
+def neptune_server_env(source: Mapping[str, str], **extra: str) -> Dict[str, str]:
+    """The environment for the Neptune MCP server: allowed variables from `source`, plus `extra`.
+
+    This keeps other secrets in the shell away from the server. It runs under the same AWS
+    identity, so it does not make the graph read-only; an IAM policy does that.
+    """
+    env = {k: v for k, v in source.items()
+           if k.upper() in _SERVER_ENV_EXACT or k.upper().startswith(_SERVER_ENV_PREFIXES)}
+    env.update(extra)
+    return env
+
 _ANSWERS = re.compile(r'<answers>(.*?)</answers>', re.DOTALL)
 # Removed before looking for write clauses: names and relation types may contain 'set'.
 _LITERALS = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`|//[^\n]*|/\*.*?\*/", re.DOTALL)
-_WRITES = re.compile(r'\b(CREATE|MERGE|SET|DELETE|DETACH|REMOVE|DROP|CALL|LOAD|FOREACH)\b', re.IGNORECASE)
+# A keyword counts unless a letter or underscore precedes it, so `RESET`, `OFFSET` and `_SET`
+# pass but `LIMIT 1SET` does not: a digit is a word character, so `\b` alone misses it.
+_WRITES = re.compile(r'(?<![^\W\d])(CREATE|MERGE|SET|DELETE|DETACH|REMOVE|DROP|CALL|LOAD|FOREACH)\b', re.IGNORECASE)
 
 SYSTEM_PROMPT = """You answer questions with facts from a knowledge graph in Amazon Neptune, which you query with openCypher through the run_opencypher_query tool.
 
