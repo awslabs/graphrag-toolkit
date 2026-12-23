@@ -1,0 +1,25 @@
+---
+title: GraphRAG Toolkit 3.22.0
+date: 2026-12-18T12:00:00Z
+tags:
+  - release
+  - lexical-graph
+  - byokg
+excerpt: Batch extraction now runs from a job queue by default. This release also adds a composable extraction pipeline, OpenSearch vector stores and Bolt reads for Neptune Database.
+---
+
+Version 3.22.0 of `graphrag-lexical-graph` and `graphrag-byokg` is out.
+
+## Highlights
+
+- **Queue-based batch extraction is the default.** Each Bedrock batch job starts on the first free slot. Set `scheduling='waves'` to keep the old behavior. See [Queue scheduling](/graphrag-toolkit/lexical-graph/configuring-batch-extraction/#queue-scheduling).
+- **Composable extraction pipeline.** Build extraction from independent stages, with custom and fallback stages. See [Composable extraction pipeline](/graphrag-toolkit/lexical-graph/composable-extraction-pipeline-usage/).
+- **OpenSearch vector store.** Use OpenSearch, wherever it runs, next to Amazon OpenSearch Serverless. See [OpenSearch vector store](/graphrag-toolkit/lexical-graph/vector-store-opensearch-serverless/).
+- **Bolt reads for Neptune Database.** Opt in with `neptune-db+bolt://`. See [Running reads over Bolt](/graphrag-toolkit/lexical-graph/graph-store-neptune-db/#running-reads-over-bolt).
+- **BM25 ranking in BYOKG-RAG.** Optional keyword ranking for `TextTripletRetriever`. See [Graph retrievers](/graphrag-toolkit/byokg-rag/graph-retrievers/).
+
+## Fixes
+
+Smaller default batch jobs, waiting for Bedrock quota instead of failing, safer batch job names, and fixes to Cypher lookups, S3 Vectors errors and local BYOKG stores.
+
+The full list is in the [GitHub releases](https://github.com/awslabs/graphrag-toolkit/releases).

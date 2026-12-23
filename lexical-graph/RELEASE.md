@@ -16,6 +16,7 @@ This document describes the release process for the graphrag-toolkit components.
 4. Create the final release tag (e.g., `graphrag-lexical-graph/vX.Y.Z`).
 5. Update the GitHub release to remove the pre-release label, promoting it to a full release.
 6. Test the final release from PyPI.
+7. Add a What's New post for the release under `docs-site/src/content/docs/news/` (named `<yyyy-mm-dd>-<slug>.mdx`).
 
 ### Changelog
 

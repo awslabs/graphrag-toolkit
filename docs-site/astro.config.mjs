@@ -1,6 +1,7 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import react from '@astrojs/react';
+import starlightBlog from 'starlight-blog';
 
 export default defineConfig({
   site: 'https://awslabs.github.io',
@@ -12,6 +13,15 @@ export default defineConfig({
       description:
         'Documentation for the AWS GraphRAG Toolkit — lexical-graph and BYOKG-RAG.',
       logo: { src: './src/assets/logo.svg' },
+      plugins: [
+        starlightBlog({
+          title: "What's New",
+          prefix: 'news',
+          postCount: 10,
+          recentPostCount: 10,
+          navigation: 'header-end',
+        }),
+      ],
       customCss: ['./src/styles/custom.css'],
       social: [
         {
