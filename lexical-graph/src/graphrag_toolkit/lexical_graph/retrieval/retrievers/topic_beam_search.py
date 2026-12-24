@@ -17,7 +17,6 @@ from graphrag_toolkit.lexical_graph.retrieval.retrievers.beam_search_base import
 from graphrag_toolkit.lexical_graph.retrieval.utils.statement_utils import get_top_k
 
 from llama_index.core.schema import QueryBundle
-from llama_index.core.vector_stores.types import VectorStoreQueryMode
 
 logger = logging.getLogger(__name__)
 
@@ -109,21 +108,15 @@ class TopicBeamSearch(TraversalBasedBaseRetriever, BeamSearch):
         query_bundle = to_embedded_query(query_bundle, topic_index.embed_model)
         self._query_embedding = np.array(query_bundle.embedding)
 
-        results = topic_index.client.query(
-            VectorStoreQueryMode.DEFAULT,
-            query_str=query_bundle.query_str,
-            query_embedding=query_bundle.embedding,
-            k=self.top_k,
-            filters=None,
-        )
+        # Seed through the VectorIndex abstraction so every vector backend (OpenSearch,
+        # Postgres, S3 Vectors, Neptune Analytics) works and the filter config applies.
+        # Seed embeddings are fetched by id in beam_search via _get_embeddings.
+        results = topic_index.top_k(query_bundle, top_k=self.top_k, filter_config=self.filter_config)
         topic_ids = []
-        for node in results.nodes:
-            if node and node.metadata:
-                topic_id = node.metadata.get('topic', {}).get('topicId')
-                if topic_id:
-                    topic_ids.append(topic_id)
-                    if node.embedding:
-                        self._topic_cache[topic_id] = np.array(node.embedding)
+        for result in results:
+            topic_id = (result.get('topic') or {}).get('topicId')
+            if topic_id:
+                topic_ids.append(topic_id)
         return topic_ids
 
     # --- BeamSearch hooks ---
@@ -131,9 +124,8 @@ class TopicBeamSearch(TraversalBasedBaseRetriever, BeamSearch):
     def _get_embeddings(self, ids: List[str]) -> dict:
         """Embeddings for topic ids, sourced entirely from the stored topic vectors.
 
-        Seeds are cached from the topic VSS query; neighbour ids discovered during the
-        beam are resolved by fetching their stored embeddings from the topic index by id
-        (one batched lookup). This keeps every vector on the same basis as the seeds
+        Seed and neighbour ids are resolved by fetching their stored embeddings from the
+        topic index by id (one batched lookup). This keeps every vector on the same basis as the seeds
         (the stored topic embedding = name + statements) and avoids recomputing anything
         at query time. TopicBeamSearch already requires an embedded topic index in order
         to seed, so neighbour vectors are expected to be present; any id the index does
