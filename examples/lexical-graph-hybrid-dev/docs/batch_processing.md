@@ -107,6 +107,8 @@ The batch role needs these permissions:
 ### Basic Configuration
 
 ```python
+import os
+
 from graphrag_toolkit.lexical_graph.indexing.extract import BatchConfig
 from graphrag_toolkit.lexical_graph import IndexingConfig, GraphRAGConfig
 
@@ -135,6 +137,8 @@ graph_index = LexicalGraphIndex(
 ### Document Processing with Batching
 
 ```python
+import os
+
 from graphrag_toolkit.lexical_graph.indexing.load import S3BasedDocs
 from graphrag_toolkit.lexical_graph.indexing.build import Checkpoint
 
@@ -168,8 +172,10 @@ graph_index.extract(
 ### Job Monitoring
 
 ```python
-import boto3
+import os
 import time
+
+import boto3
 
 def monitor_batch_jobs(region, job_name_prefix="graphrag"):
     """Monitor Bedrock batch jobs."""
@@ -386,6 +392,8 @@ Error: Access Denied when uploading to S3
 **Solution:**
 ```python
 # Test S3 access
+import os
+
 import boto3
 s3 = boto3.client('s3')
 s3.put_object(
@@ -461,6 +469,8 @@ def optimize_batch_size(document_count, target_job_duration_hours=2):
 
 ```python
 import asyncio
+import os
+
 import boto3
 
 async def process_multiple_batches(document_batches, max_concurrent=3):
