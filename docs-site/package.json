@@ -9,7 +9,7 @@
     "preview": "astro preview"
   },
   "dependencies": {
-    "@astrojs/react": "^7.1.10",
+    "@astrojs/react": "^7.1.11",
     "@astrojs/starlight": "0.43.3",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
