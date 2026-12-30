@@ -157,6 +157,7 @@ class AgenticRetriever:
         context_text = self._extract_context(results)
         all_contexts.append(context_text)
         all_results = list(results)
+        entity_contexts = list(self._query_engine._get_entity_contexts(results))
 
         # Iterative loop: analyze and issue follow-ups
         while iteration_count < self.max_iterations:
@@ -187,9 +188,12 @@ class AgenticRetriever:
                 if follow_up_context.strip():
                     all_contexts.append(follow_up_context)
                 self._add_new_results(all_results, follow_up_results)
+                for entity_context in self._query_engine._get_entity_contexts(follow_up_results):
+                    if entity_context not in entity_contexts:
+                        entity_contexts.append(entity_context)
 
         # Generate the final response from the results of every iteration
-        final_response = self._generate_final_response(question, all_results)
+        final_response = self._generate_final_response(question, all_results, entity_contexts)
 
         return AgenticQueryResult(
             response=final_response,
@@ -309,15 +313,20 @@ class AgenticRetriever:
                 seen.add(result.text)
                 collected.append(result)
 
-    def _generate_final_response(self, question: str, results: List[NodeWithScore]) -> str:
+    def _generate_final_response(
+        self, question: str, results: List[NodeWithScore], entity_contexts: List[str]
+    ) -> str:
         """
         Answer the original question from the results of all iterations.
+
+        ``entity_contexts`` are those of every search: the engine reads them from the first
+        result only, which knows the ones of its own search.
 
         Formats the results and prompts the LLM the way the query engine does for its own
         results. Calling its query() instead would retrieve for the original question again
         and leave out what the follow-up queries found.
         """
         engine = self._query_engine
+        # Private methods, used on purpose: the prompt has to be the engine's own. The tests fail if one is renamed.
         context = engine._format_context(results, engine.context_format)
-        entity_contexts = engine._get_entity_contexts(results)
         return engine._generate_response(QueryBundle(question), context, entity_contexts) or ''

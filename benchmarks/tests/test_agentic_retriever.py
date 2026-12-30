@@ -19,6 +19,7 @@ from benchmarks.utils import agentic_retriever
 from benchmarks.utils.agentic_retriever import AgenticRetriever, _validate_max_iterations
 from graphrag_toolkit.lexical_graph import lexical_graph_query_engine
 from graphrag_toolkit.lexical_graph.lexical_graph_query_engine import LexicalGraphQueryEngine
+from graphrag_toolkit.lexical_graph.retrieval.model import Entity, EntityContext, EntityContexts, ScoredEntity
 
 
 class TestAgenticIterationBoundProperty:
@@ -74,20 +75,27 @@ ACQUISITION = 'Acme bought Beta in 2021.'
 CEO = 'Dana Kim is the CEO of Acme.'
 
 
-def search_result(statement):
+def search_result(statement, entities=()):
     text = json.dumps({'source': 'news', 'topics': [{'topic': 'Acme', 'statements': [statement]}]})
-    return NodeWithScore(node=TextNode(text=text), score=1.0)
+    contexts = [
+        EntityContext(entities=[ScoredEntity(entity=Entity(entityId=e, value=e, classification='Name'), score=1.0)])
+        for e in entities
+    ]
+    metadata = {'entity_contexts': EntityContexts(contexts=contexts, keywords=list(entities)).model_dump()}
+    return NodeWithScore(node=TextNode(text=text, metadata=metadata), score=1.0)
 
 
 class FixedRetriever(BaseRetriever):
-    """Finds fixed statements for each query."""
+    """Finds fixed statements for each query. Every result of a query carries the entities of that query."""
 
-    def __init__(self, statements):
+    def __init__(self, statements, entities=None):
         super().__init__()
         self.statements = statements
+        self.entities = entities or {}
 
     def _retrieve(self, query_bundle):
-        return [search_result(s) for s in self.statements.get(query_bundle.query_str, [])]
+        query = query_bundle.query_str
+        return [search_result(s, self.entities.get(query, ())) for s in self.statements.get(query, [])]
 
 
 @pytest.fixture
@@ -101,9 +109,10 @@ def run(monkeypatch):
     monkeypatch.setattr(lexical_graph_query_engine, 'GraphRAGConfig', config)
     monkeypatch.setattr(lexical_graph_query_engine, 'to_embedded_query', lambda query, _: query)
 
-    def _run(statements, follow_ups=(), max_iterations=3):
+    def _run(statements, follow_ups=(), max_iterations=3, entities=None):
         engine = LexicalGraphQueryEngine(
-            'dummy://', 'dummy://', llm=MockLLM(), retriever=FixedRetriever(statements), context_format='text',
+            'dummy://', 'dummy://', llm=MockLLM(), retriever=FixedRetriever(statements, entities),
+            context_format='text',
         )
         prompts = []
         engine.llm = SimpleNamespace(predict=lambda **kwargs: prompts.append(kwargs) or 'answer')
@@ -153,17 +162,30 @@ class TestFinalResponseContext:
 
         assert CEO in prompt['search_results']
 
+    @pytest.mark.parametrize('follow_up_finds', [[CEO], [ACQUISITION]], ids=['new results', 'known results'])
+    def test_uses_the_entity_contexts_of_every_search_once(self, run, follow_up_finds):
+        _, prompt = run(
+            {QUESTION: [ACQUISITION], FOLLOW_UP: follow_up_finds},
+            follow_ups=[[FOLLOW_UP]],
+            entities={QUESTION: ['beta', 'acme'], FOLLOW_UP: ['acme', 'dana kim']},
+        )
+
+        # for each search: its keywords on one line, then its entities
+        assert prompt['additionalContext'].split('\n') == ['beta, acme', 'beta', 'acme', 'acme, dana kim', 'dana kim']
+
     @pytest.mark.parametrize('max_iterations', [1, 3])
     def test_without_follow_ups_the_prompt_is_the_query_engines_own(self, run, max_iterations):
-        statements = {QUESTION: [ACQUISITION, CEO]}
-        result, prompt = run(statements, max_iterations=max_iterations)
+        statements, entities = {QUESTION: [ACQUISITION, CEO]}, {QUESTION: ['beta', 'acme']}
+        result, prompt = run(statements, max_iterations=max_iterations, entities=entities)
 
         engine = LexicalGraphQueryEngine(
-            'dummy://', 'dummy://', llm=MockLLM(), retriever=FixedRetriever(statements), context_format='text',
+            'dummy://', 'dummy://', llm=MockLLM(), retriever=FixedRetriever(statements, entities),
+            context_format='text',
         )
         own = []
         engine.llm = SimpleNamespace(predict=lambda **kwargs: own.append(kwargs) or 'answer')
         engine.query(QUESTION)
 
         assert result.retrieval_iterations == 1
+        assert prompt['additionalContext'] == 'beta, acme\nbeta\nacme'
         assert {k: v for k, v in prompt.items() if k != 'prompt'} == {k: v for k, v in own[0].items() if k != 'prompt'}
