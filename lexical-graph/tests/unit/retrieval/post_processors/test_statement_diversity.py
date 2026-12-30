@@ -58,7 +58,7 @@ def _texts(nodes):
 def _similarity(processor, a, b):
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.metrics.pairwise import cosine_similarity
-    matrix = TfidfVectorizer().fit_transform(processor.preprocess_texts([a, b]))
+    matrix = TfidfVectorizer(token_pattern=r'\S+').fit_transform(processor.preprocess_texts([a, b]))
     return cosine_similarity(matrix)[0][1]
 
 
@@ -154,6 +154,25 @@ class TestDiversityFiltering:
         processor.similarity_threshold = _similarity(processor, a, b)
 
         assert _texts(processor.postprocess_nodes(_nodes(a, b))) == [a, b]
+
+    @pytest.mark.parametrize('first, second', [
+        ('revenue was 4.2 billion', 'revenue was 4.8 billion'),
+        ('hepatitis b spreads through blood', 'hepatitis c spreads through blood'),
+        ('type 1 diabetes', 'type 2 diabetes'),
+    ])
+    def test_keeps_statements_that_differ_in_one_character(self, monkeypatch, first, second):
+        processor = _processor(monkeypatch)
+
+        result = processor._postprocess_nodes(_nodes(first, second))
+
+        assert _texts(result) == [first, second]
+
+    def test_drops_a_repeated_statement_with_a_decimal(self, monkeypatch):
+        processor = _processor(monkeypatch)
+
+        result = processor._postprocess_nodes(_nodes('revenue was 4.2 billion', 'revenue was 4.2 billion'))
+
+        assert _texts(result) == ['revenue was 4.2 billion']
 
     def test_uses_text_fn_to_compare_nodes(self, monkeypatch):
         processor = _processor(monkeypatch, text_fn=TOPICS)
