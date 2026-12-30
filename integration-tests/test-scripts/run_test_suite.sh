@@ -1,6 +1,7 @@
 #!/bin/bash
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
 
 DO_SETUP=true
 REMAINING_ARGS=()
@@ -8,7 +9,7 @@ REMAINING_ARGS=()
 while [[ "$#" -gt 0 ]]; do
     case $1 in
         --skip-setup) DO_SETUP=false ;;
-        *) REMAINING_ARGS+=($1) ;;
+        *) REMAINING_ARGS+=("$1") ;;
     esac
     shift
 done
@@ -19,6 +20,7 @@ echo "DO_SETUP:       $DO_SETUP"
 declare -p DO_SETUP REMAINING_ARGS > ~/all_vars
 
 sudo -u ec2-user -i <<'EOF'
+set -euo pipefail
 
 ENVIRONMENT=JupyterSystemEnv
 
@@ -30,6 +32,10 @@ source ~/all_vars
 rm -f ~/all_vars
 source ./.env.testing
 source ./.env
+
+# These installation overrides are deliberately absent in the default run.
+BYOKG_RAG_INSTALL_URI="${BYOKG_RAG_INSTALL_URI:-}"
+LEXICAL_GRAPH_INSTALL_URI="${LEXICAL_GRAPH_INSTALL_URI:-}"
 
 echo "REMAINING_ARGS: ${REMAINING_ARGS[@]}"
 echo "DO_SETUP:       $DO_SETUP"
@@ -104,8 +110,8 @@ if [[ "$DO_SETUP" = true ]]; then
         pip install .
     popd
 
-    mkdir test-results
-    mkdir test-logs
+    mkdir -p test-results
+    mkdir -p test-logs
 
     python -m spacy download en_core_web_sm
 
