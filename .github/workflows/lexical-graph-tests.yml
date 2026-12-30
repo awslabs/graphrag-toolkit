@@ -137,6 +137,48 @@ jobs:
             lexical-graph/coverage-percentage.txt
             lexical-graph/coverage-target.txt
 
+  # Covers only the code that names local files after ids. The full suite is
+  # not expected to pass on Windows yet. FileBasedDocs keeps ids as file names
+  # unless the caller passes a filename_sanitizer, so its tests are left out.
+  test-windows:
+    needs: license-header-check
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: lexical-graph
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install dependencies
+        run: |
+          uv venv --seed .venv
+          uv pip install --python .venv/Scripts/python.exe -r src/graphrag_toolkit/lexical_graph/requirements.txt
+          uv pip install --python .venv/Scripts/python.exe -e '.[test]'
+
+      - name: Run local file name tests
+        env:
+          PYTHONPATH: src
+        run: >
+          .venv/Scripts/python.exe -m pytest --no-cov -v --tb=short
+          -k "not FileBasedDocs and not file_based_docs"
+          tests/unit/indexing/test_local_id_filenames.py
+          tests/unit/indexing/test_id_path_validation.py
+          tests/unit/indexing/build/test_checkpoint.py
+          tests/unit/indexing/extract/test_file_system_tap.py
+          tests/unit/indexing/extract/test_batch_extractor_base.py
+
   comment:
     if: >-
       always()

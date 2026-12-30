@@ -12,17 +12,12 @@ from typing import List, Any, Callable, Generator, Optional, Dict
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument, SourceType, source_documents_from_source_types
 from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
-from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
+from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment, windows_safe_filename
 from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY 
 
 from llama_index.core.schema import TextNode, BaseNode
 
 logger = logging.getLogger(__name__)
-
-
-def windows_safe_filename(name: str) -> str:
-    """Sanitize a filename for Windows compatibility by replacing :: with __ and : with _."""
-    return name.replace('::', '__').replace(':', '_')
 
 
 class FileBasedDocs(NodeHandler):

@@ -8,7 +8,7 @@ from typing import Any, List
 
 from graphrag_toolkit.lexical_graph.tenant_id import TenantId
 from graphrag_toolkit.lexical_graph.indexing.node_handler import NodeHandler
-from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
+from graphrag_toolkit.lexical_graph.utils.id_validation import id_to_local_filename
 from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY
 from graphrag_toolkit.lexical_graph.indexing.constants import EXTRACTION_STATUS_KEY, EXTRACTION_STATUS_FAILED, EXTRACTION_STATUS_QUARANTINED
 
@@ -74,8 +74,7 @@ class CheckpointFilter(TransformComponent, DoNotCheckpoint):
                 validating the same string.
         """
         tenant_node_id = self.tenant_id.rewrite_id(node_id)
-        validate_id_segment(tenant_node_id, 'node_id')
-        node_checkpoint_path = join(self.checkpoint_dir, tenant_node_id)
+        node_checkpoint_path = join(self.checkpoint_dir, id_to_local_filename(tenant_node_id, 'node_id'))
         if os.path.exists(node_checkpoint_path):
             logger.debug(f'Ignoring node because checkpoint already exists [node_id: {tenant_node_id}, checkpoint: {self.checkpoint_name}, component: {type(self.inner).__name__}]')
             return False
@@ -153,8 +152,7 @@ class CheckpointWriter(NodeHandler):
                 logger.debug(f'Non-checkpointable node [checkpoint: {self.checkpoint_name}, node_id: {node_id}, component: {type(self.inner).__name__}]') 
             else:
                 logger.debug(f'Checkpointable node [checkpoint: {self.checkpoint_name}, node_id: {node_id}, component: {type(self.inner).__name__}]') 
-                validate_id_segment(node_id, 'node_id')
-                node_checkpoint_path = join(self.checkpoint_dir, node_id)
+                node_checkpoint_path = join(self.checkpoint_dir, id_to_local_filename(node_id, 'node_id'))
                 self.touch(node_checkpoint_path)
             yield node
 
