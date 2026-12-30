@@ -247,11 +247,17 @@ class VersionManager(NodeHandler):
 
                     for other_source_node in other_source_nodes:
                         valid_to = other_source_node['valid_to']
+                        # Close the source in the graph only once every index is updated: a source
+                        # that looks closed is skipped by a re-run, so an index that failed would stay open.
+                        updated_source_ids = []
                         for index in self.vector_store.all_indexes():
                             node_id_map = self._get_node_ids(index, [other_source_node['source_id']])
                             for other_source_id, node_ids in node_id_map.items():
                                 self._update_vector_store_versions(other_source_id, node_ids, valid_to, index)
-                                self._set_source_node_version_info(other_source_id, valid_to, version_independent_id_fields)
+                                if other_source_id not in updated_source_ids:
+                                    updated_source_ids.append(other_source_id)
+                        for other_source_id in updated_source_ids:
+                            self._set_source_node_version_info(other_source_id, valid_to, version_independent_id_fields)
 
                 else:
 
