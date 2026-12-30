@@ -38,13 +38,12 @@ To send us a pull request, please:
 
 ### Pull request guidelines
 
-* **Link an issue.** Put `Fixes #123` in the description. We will ask you to add an issue to a pull request that has none.
-* **Partial fixes.** Aim for a pull request that fixes the whole issue and writes `Fixes #123`. Use `Partially fixes #123` only when one pull request cannot close the issue, for example when the issue is too big to fix in one change. Say in the description which part is done and which part remains.
-* **Title format.** Start the title with `[FIX]`, `[FEATURE]` or `[CHORE]`, followed by a short description, for example `[FIX] Return Postgres embeddings as lists with pgvector 0.5`. Documentation-only changes use `[CHORE]`.
+* **Fill in the pull request template.** Describe the change as a short bullet list under *Changes*, and say why when you leave a checklist item unchecked.
+* **Link an issue.** Every pull request needs one. Aim to fix the whole issue and put `Fixes #123` in the description. Use `Partially fixes #123` only when one pull request cannot close the issue, for example when the issue is too big to fix in one change, and say which part is done and which part remains. We will ask you to add an issue to a pull request that has none.
+* **Title format.** Start the title with `[FIX]`, `[FEATURE]`, `[DOCS]` or `[CHORE]`, followed by a short description, for example `[FIX] Return Postgres embeddings as lists with pgvector 0.5`. Use `[DOCS]` for documentation-only changes.
 * **One purpose, one package.** Keep a pull request small and focused on one change, and keep it to one package (`lexical-graph` or `byokg-rag`). If a change is large, split it into separate pull requests that can each be reviewed on its own.
 * **Tests.** A bug fix needs a test that fails on `main` and passes with your change. A new feature needs tests for its main paths and its failure cases.
 * **Say what you tested.** Name the vector store and graph store you tried (for example Postgres, OpenSearch, S3 Vectors or Neptune), the Python version, the operating system, and the versions of the third-party packages involved. Behavior often differs between backends and package versions.
-* **Fill in the pull request template.** Describe the change as a short bullet list under *Changes*, and say why when you leave a checklist item unchecked.
 * **Review.** A maintainer reviews every pull request. We may ask for changes, and we may push a small fix to your branch. Reply to review comments, and resolve a conversation only after you have addressed it.
 
 ### Running the tests
