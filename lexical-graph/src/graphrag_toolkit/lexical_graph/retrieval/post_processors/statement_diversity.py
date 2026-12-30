@@ -243,7 +243,9 @@ class StatementDiversityPostProcessor(BaseNodePostprocessor):
             ) from e
 
         # Calculate TF-IDF similarity
-        vectorizer = TfidfVectorizer()
+        # The texts are already tokenized, so split on spaces only. The default pattern drops
+        # single characters, which would make 4.2 and 4.8, or 'hepatitis b' and 'hepatitis c', equal.
+        vectorizer = TfidfVectorizer(token_pattern=r'\S+')
         tfidf_matrix = vectorizer.fit_transform(preprocessed_texts)
         cosine_sim_matrix = cosine_similarity(tfidf_matrix)
 
