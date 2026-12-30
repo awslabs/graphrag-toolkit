@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import posixpath
 
-from os.path import join
 from typing import Optional
 
 from botocore.exceptions import ClientError
@@ -42,7 +42,7 @@ class RunArtifactStore(EncryptedPut):
     def run_path(self, run_id:str) -> str:
         """Where this run's artifacts sit. A run id that climbs out is refused."""
         validate_id_segment(run_id, 'run_id')
-        return join(self.key_prefix, self.collection_id, RUN_ARTIFACT_DIR, run_id)
+        return posixpath.join(self.key_prefix, self.collection_id, RUN_ARTIFACT_DIR, run_id)
 
     def _read_json(self, key:str, s3_client) -> Optional[str]:
         """

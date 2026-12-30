@@ -3,8 +3,10 @@
 
 import pytest
 import os
+import ntpath
 import json
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import Mock, patch, MagicMock
 from llama_index.core.schema import TextNode
 from llama_index.core.base.llms.types import ChatMessage, ImageBlock, MessageRole, TextBlock
@@ -759,6 +761,82 @@ class TestDownloadingAnOutputStaysUnderTheLocalDirectory:
         s3_client.get_paginator.return_value = Mock(paginate=lambda Bucket, Prefix: [contents])
         s3_client.list_objects_v2.return_value = contents
         return s3_client
+
+    @staticmethod
+    def _os_with_path_functions(**functions):
+        path = SimpleNamespace(**vars(os.path))
+        for name, implementation in functions.items():
+            setattr(path, name, implementation)
+        patched_os = SimpleNamespace(**vars(os))
+        patched_os.path = path
+        return patched_os
+
+    def test_windows_parsing_does_not_let_a_backslash_neighbor_hijack_discovery(self, tmp_path):
+        local = tmp_path / 'outputs'
+        local.mkdir()
+        valid_key = 'out/job/in.jsonl.out'
+        s3_client = self._s3_holding([valid_key])
+        valid_page_reached = Mock()
+
+        def pages():
+            yield {'Contents': [{'Key': 'out/job\\in.jsonl.out'}]}
+            valid_page_reached()
+            yield {'Contents': [{'Key': valid_key}]}
+
+        s3_client.get_paginator.return_value.paginate = Mock(return_value=pages())
+        legacy_os = self._os_with_path_functions(
+            basename=ntpath.basename,
+            dirname=ntpath.dirname,
+        )
+
+        with patch(
+            'graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils.os',
+            legacy_os,
+        ):
+            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
+
+        valid_page_reached.assert_called_once_with()
+        assert s3_client.list_objects_v2.call_args.kwargs['Prefix'].rstrip('/') == 'out/job'
+        assert [call.kwargs['Key'] for call in s3_client.download_file.call_args_list] == [valid_key]
+
+    def test_windows_relpath_still_creates_nested_local_components(self, tmp_path):
+        local = tmp_path / 'outputs'
+        local.mkdir()
+        nested_key = 'out/job/nested/result.jsonl'
+        s3_client = self._s3_holding(['out/job/in.jsonl.out', nested_key])
+        legacy_os = self._os_with_path_functions(relpath=ntpath.relpath)
+
+        with patch(
+            'graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils.os',
+            legacy_os,
+        ):
+            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
+
+        downloaded = {
+            call.kwargs['Key']: call.kwargs['Filename']
+            for call in s3_client.download_file.call_args_list
+        }
+        assert downloaded[nested_key] == str(local / 'nested' / 'result.jsonl')
+        if os.name != 'nt':
+            assert downloaded[nested_key] != str(local / 'nested\\result.jsonl')
+
+    def test_a_literal_backslash_is_rejected_on_windows_and_preserved_on_posix(self, tmp_path):
+        local = tmp_path / 'outputs'
+        local.mkdir()
+        literal_key = 'out/job/artifacts\\metrics.json'
+        s3_client = self._s3_holding([literal_key, 'out/job/in.jsonl.out'])
+
+        if os.name == 'nt':
+            with pytest.raises(BatchJobError):
+                self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
+            s3_client.download_file.assert_not_called()
+        else:
+            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
+            downloaded = {
+                call.kwargs['Key']: call.kwargs['Filename']
+                for call in s3_client.download_file.call_args_list
+            }
+            assert downloaded[literal_key] == str(local / 'artifacts\\metrics.json')
 
     def test_a_key_naming_a_file_outside_the_directory_is_refused(self, tmp_path):
         local = tmp_path / 'outputs'

@@ -3,10 +3,11 @@
 
 import json
 import logging
+import os
+import posixpath
 import re
 
 from dataclasses import MISSING, dataclass, asdict, fields
-from os.path import basename, join
 from typing import Dict, List, Optional
 
 from graphrag_toolkit.lexical_graph.indexing.extract.run_store import RunArtifactStore, RunRecordError
@@ -58,7 +59,7 @@ def _validate_input_filename(value:Optional[str]) -> None:
     """
     if value is None:
         return
-    if not value or value in ('.', '..') or basename(value) != value:
+    if not value or value in ('.', '..') or os.path.basename(value) != value:
         raise RunRecordError(f'A partition record has an input_filename that is not a plain filename: {value!r}')
 
 
@@ -170,10 +171,10 @@ class RunManifestStore(RunArtifactStore):
     def partition_key(self, partition:str) -> str:
         """Where one partition's record sits. An id that climbs out is refused."""
         validate_id_segment(partition, 'partition_id')
-        return join(self.run_path(self.run_id), PARTITION_DIR, f'{partition}.json')
+        return posixpath.join(self.run_path(self.run_id), PARTITION_DIR, f'{partition}.json')
 
     def rollup_key(self) -> str:
-        return join(self.run_path(self.run_id), ROLLUP_NAME)
+        return posixpath.join(self.run_path(self.run_id), ROLLUP_NAME)
 
     def read(self, partition:str, s3_client) -> Optional[PartitionRecord]:
         """
@@ -239,7 +240,7 @@ class RunManifestStore(RunArtifactStore):
             return None
 
     def list_partition_keys(self, s3_client) -> List[str]:
-        prefix = join(self.run_path(self.run_id), PARTITION_DIR, '')
+        prefix = posixpath.join(self.run_path(self.run_id), PARTITION_DIR, '')
         pages = s3_client.get_paginator('list_objects_v2').paginate(
             Bucket=self.bucket_name, Prefix=prefix
         )

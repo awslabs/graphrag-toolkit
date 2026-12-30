@@ -5,6 +5,7 @@ import logging
 import random
 import time
 import os
+import posixpath
 import json
 import re
 import threading
@@ -531,8 +532,8 @@ def download_output_files(s3_client: Any, bucket_name:str, output_path:str, inpu
     for page in pages:
         for obj in page.get('Contents', []):
             key = obj['Key']
-            if os.path.basename(key).startswith(input_filename):
-                output_folder = os.path.dirname(key)
+            if posixpath.basename(key).startswith(input_filename):
+                output_folder = posixpath.dirname(key)
                 break
         if output_folder:
             break
@@ -542,15 +543,26 @@ def download_output_files(s3_client: Any, bucket_name:str, output_path:str, inpu
 
     output_files = s3_client.list_objects_v2(Bucket=bucket_name, Prefix=output_folder)
     local_root = os.path.realpath(local_directory)
+    downloads = []
     for obj in output_files.get('Contents', []):
         key = obj['Key']
         if key.endswith('/'):
             continue
 
-        local_file_path = os.path.realpath(os.path.join(local_directory, os.path.relpath(key, output_folder)))
+        relative_key = posixpath.relpath(key, output_folder)
+        relative_components = relative_key.split('/')
+        if os.sep != '/' and any('\\' in component for component in relative_components):
+            raise BatchJobError(
+                f'Refusing to download {key}: its relative S3 key contains a literal backslash, '
+                'which cannot be preserved as a filename character on this platform.'
+            )
+
+        local_file_path = os.path.realpath(os.path.join(local_directory, *relative_components))
         if not local_file_path.startswith(local_root + os.sep):
             raise BatchJobError(f'Refusing to download {key} to {local_file_path}, which is outside {local_root}.')
+        downloads.append((key, local_file_path))
 
+    for key, local_file_path in downloads:
         os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
         
         logger.debug(f'Started downloading {key} to {local_file_path}')
