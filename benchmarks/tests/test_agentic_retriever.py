@@ -2,14 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Property-based tests for the agentic_retriever module.
+Tests for the agentic_retriever module.
 """
+
+import json
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import given, settings, assume
 from hypothesis.strategies import integers
+from llama_index.core.base.base_retriever import BaseRetriever
+from llama_index.core.llms.mock import MockLLM
+from llama_index.core.schema import NodeWithScore, TextNode
 
-from benchmarks.utils.agentic_retriever import _validate_max_iterations
+from benchmarks.utils import agentic_retriever
+from benchmarks.utils.agentic_retriever import AgenticRetriever, _validate_max_iterations
+from graphrag_toolkit.lexical_graph import lexical_graph_query_engine
+from graphrag_toolkit.lexical_graph.lexical_graph_query_engine import LexicalGraphQueryEngine
 
 
 class TestAgenticIterationBoundProperty:
@@ -57,3 +66,104 @@ class TestAgenticIterationBoundProperty:
             f"Error message should mention the valid range [1, 10], "
             f"but got: {error_message}"
         )
+
+
+QUESTION = 'Who runs the company that bought Beta?'
+FOLLOW_UP = 'Who is the CEO of Acme?'
+ACQUISITION = 'Acme bought Beta in 2021.'
+CEO = 'Dana Kim is the CEO of Acme.'
+
+
+def search_result(statement):
+    text = json.dumps({'source': 'news', 'topics': [{'topic': 'Acme', 'statements': [statement]}]})
+    return NodeWithScore(node=TextNode(text=text), score=1.0)
+
+
+class FixedRetriever(BaseRetriever):
+    """Finds fixed statements for each query."""
+
+    def __init__(self, statements):
+        super().__init__()
+        self.statements = statements
+
+    def _retrieve(self, query_bundle):
+        return [search_result(s) for s in self.statements.get(query_bundle.query_str, [])]
+
+
+@pytest.fixture
+def run(monkeypatch):
+    """Run the retriever on a real query engine with fixed search results and analysis replies.
+
+    Returns the AgenticQueryResult and the arguments of the final LLM prompt.
+    """
+    config = SimpleNamespace(response_llm=None, embed_model=None, enable_cache=False)
+    monkeypatch.setattr(agentic_retriever, 'GraphRAGConfig', config)
+    monkeypatch.setattr(lexical_graph_query_engine, 'GraphRAGConfig', config)
+    monkeypatch.setattr(lexical_graph_query_engine, 'to_embedded_query', lambda query, _: query)
+
+    def _run(statements, follow_ups=(), max_iterations=3):
+        engine = LexicalGraphQueryEngine(
+            'dummy://', 'dummy://', llm=MockLLM(), retriever=FixedRetriever(statements), context_format='text',
+        )
+        prompts = []
+        engine.llm = SimpleNamespace(predict=lambda **kwargs: prompts.append(kwargs) or 'answer')
+        replies = [json.dumps({'needs_followup': True, 'follow_up_queries': list(q)}) for q in follow_ups]
+        replies.append(json.dumps({'needs_followup': False}))
+        analysis = iter(replies)
+
+        monkeypatch.setattr(LexicalGraphQueryEngine, 'for_traversal_based_search', lambda *_, **__: engine)
+        monkeypatch.setattr(agentic_retriever, 'LLMCache', lambda **_: SimpleNamespace(
+            llm=None, predict=lambda *_, **__: next(analysis)))
+
+        result = AgenticRetriever(None, None, max_iterations=max_iterations).query(QUESTION)
+        assert len(prompts) == 1
+        return result, prompts[0]
+
+    return _run
+
+
+class TestFinalResponseContext:
+
+    def test_uses_what_the_follow_up_queries_found(self, run):
+        result, prompt = run({QUESTION: [ACQUISITION], FOLLOW_UP: [CEO]}, follow_ups=[[FOLLOW_UP]])
+
+        assert result.response == 'answer'
+        assert result.retrieval_iterations == 2
+        assert prompt['query'] == QUESTION
+        assert ACQUISITION in prompt['search_results']
+        assert CEO in prompt['search_results']
+
+    def test_uses_every_iteration_and_query(self, run):
+        statements = {QUESTION: ['zero'], 'a': ['one'], 'b': ['two'], 'c': ['three']}
+
+        result, prompt = run(statements, follow_ups=[['a', 'b'], ['c']])
+
+        assert result.retrieval_iterations == 3
+        found = [w for w in prompt['search_results'].split() if w in ('zero', 'one', 'two', 'three')]
+        assert found == ['zero', 'one', 'two', 'three']
+
+    def test_repeated_results_are_used_once(self, run):
+        _, prompt = run({QUESTION: [ACQUISITION], FOLLOW_UP: [ACQUISITION, CEO]}, follow_ups=[[FOLLOW_UP]])
+
+        assert prompt['search_results'].count(ACQUISITION) == 1
+        assert prompt['search_results'].count(CEO) == 1
+
+    def test_follow_up_results_are_enough(self, run):
+        _, prompt = run({FOLLOW_UP: [CEO]}, follow_ups=[[FOLLOW_UP]])
+
+        assert CEO in prompt['search_results']
+
+    @pytest.mark.parametrize('max_iterations', [1, 3])
+    def test_without_follow_ups_the_prompt_is_the_query_engines_own(self, run, max_iterations):
+        statements = {QUESTION: [ACQUISITION, CEO]}
+        result, prompt = run(statements, max_iterations=max_iterations)
+
+        engine = LexicalGraphQueryEngine(
+            'dummy://', 'dummy://', llm=MockLLM(), retriever=FixedRetriever(statements), context_format='text',
+        )
+        own = []
+        engine.llm = SimpleNamespace(predict=lambda **kwargs: own.append(kwargs) or 'answer')
+        engine.query(QUESTION)
+
+        assert result.retrieval_iterations == 1
+        assert {k: v for k, v in prompt.items() if k != 'prompt'} == {k: v for k, v in own[0].items() if k != 'prompt'}
