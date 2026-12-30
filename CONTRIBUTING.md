@@ -73,7 +73,7 @@ CI runs the tests on Python 3.10, 3.11 and 3.12, and fails a package whose cover
 
 #### Windows
 
-We do not fully support Windows. CI runs on Linux, and we do not test on Windows. We are open to Windows contributions, and all of them are welcome. If you send one, say which Windows and Python versions you used and how you tested it.
+We do not yet fully support Windows. CI runs on Linux, and we do not test on Windows. We are open to Windows contributions, and all of them are welcome. If you send one, say which Windows and Python versions you used and how you tested it.
 
 ### Setting up pre-commit hooks
 
