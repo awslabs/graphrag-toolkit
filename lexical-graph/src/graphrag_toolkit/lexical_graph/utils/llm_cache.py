@@ -175,7 +175,7 @@ class LLMCache(BaseModel):
                 except Exception as e:
                     raise ModelError(f'{e!s} Model config: {self.llm.to_json()}') from e
                 os.makedirs(os.path.dirname(os.path.realpath(cache_file)), exist_ok=True)
-                with open(cache_file, 'w') as f:
+                with open(cache_file, 'w', encoding='utf-8') as f:
                     f.write(response)
 
         if self.verbose_response:

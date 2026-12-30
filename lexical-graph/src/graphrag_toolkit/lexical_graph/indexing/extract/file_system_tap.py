@@ -75,7 +75,7 @@ class FileSystemTap(PipelineDecorator):
                 source_output_path = join(self.sources_dir, f'{filename}.json')
                 with open(raw_source_output_path, 'w', encoding='utf-8') as f:
                     f.write(ref_node.text)
-                with open(source_output_path, 'w') as f:
+                with open(source_output_path, 'w', encoding='utf-8') as f:
                     f.write(ref_node.to_json())
         return docs
     
@@ -94,7 +94,7 @@ class FileSystemTap(PipelineDecorator):
         """
         for node in doc.nodes:
             chunk_output_path = join(self.chunks_dir, f"{id_to_local_filename(node.node_id, 'node_id')}.json")
-            with open(chunk_output_path, 'w') as f:
+            with open(chunk_output_path, 'w', encoding='utf-8') as f:
                 json.dump(node.to_dict(), f, indent=4)
         return doc    
         

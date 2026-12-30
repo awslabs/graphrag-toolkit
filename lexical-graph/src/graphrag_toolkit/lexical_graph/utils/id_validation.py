@@ -54,6 +54,11 @@ def id_to_local_filename(value:str, name:str) -> str:
     checkpoints written by earlier versions valid. Every reader and writer of such
     a file has to get its name here. Do not use this for S3 keys, which have to be
     the same on every platform.
+
+    The replacement does not round-trip. An underscore is allowed in an id, so on
+    Windows ``aws::a:b`` and ``aws__a_b`` both become ``aws__a_b`` and would share
+    one file. Generated ids are hex segments, so reaching this needs a
+    caller-supplied id.
     """
     validate_id_segment(value, name)
     return windows_safe_filename(value) if _IS_WINDOWS else value

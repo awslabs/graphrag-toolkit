@@ -299,7 +299,7 @@ class BatchExtractorBase(BaseExtractor):
             inference_parameters = llm._get_all_kwargs() 
             record_count = 0
 
-            with open(input_filepath, 'w') as file:
+            with open(input_filepath, 'w', encoding='utf-8') as file:
 
                 for node in node_batch:
                     json_structure = self._get_json(node, llm, inference_parameters)
@@ -402,7 +402,7 @@ class BatchExtractorBase(BaseExtractor):
     def _get_nodes_from_temp_dir(self, node_file_paths:List[str]):
         
         for node_file_path in node_file_paths:
-            with open(node_file_path) as f:
+            with open(node_file_path, encoding='utf-8') as f:
                 node = TextNode.from_json(f.read())
                 yield node
     
@@ -427,7 +427,7 @@ class BatchExtractorBase(BaseExtractor):
     
     def _save_node_in_temp_dir(self, node:TextNode, temp_dir:str):
         node_output_path = join(temp_dir, f"{id_to_local_filename(node.node_id, 'node_id')}.json")
-        with open(node_output_path, 'w') as f:
+        with open(node_output_path, 'w', encoding='utf-8') as f:
             json.dump(node.to_dict(), f, indent=4)
         return node_output_path
 

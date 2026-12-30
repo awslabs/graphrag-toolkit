@@ -162,7 +162,7 @@ class FileBasedDocs(NodeHandler):
             for filename in os.listdir(source_document_directory_path):
                 file_path = os.path.join(source_document_directory_path, filename)
                 if os.path.isfile(file_path):
-                    with open(file_path) as f:
+                    with open(file_path, encoding='utf-8') as f:
                         nodes.append(self._filter_metadata(TextNode.from_json(f.read())))
             yield SourceDocument(nodes=nodes)
 
@@ -261,6 +261,6 @@ class FileBasedDocs(NodeHandler):
                     file_name = safe_name(node.node_id, 'node_id')
                     chunk_output_path = join(directory_path, f'{file_name}.json')
                     logger.debug(f'Writing chunk to file: {chunk_output_path}')
-                    with open(chunk_output_path, 'w') as f:
+                    with open(chunk_output_path, 'w', encoding='utf-8') as f:
                         json.dump(node.to_dict(), f, indent=4)
             yield source_document
