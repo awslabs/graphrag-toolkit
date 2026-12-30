@@ -3,14 +3,17 @@
 
 """Tests for the (non-deprecated) traversal-based TopicBeamSearch retriever."""
 
+from typing import Any
 from unittest.mock import MagicMock
 
 from llama_index.core.schema import QueryBundle
 
+from graphrag_toolkit.lexical_graph.retrieval.processors import ProcessorArgs
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.topic_beam_search import TopicBeamSearch
 from graphrag_toolkit.lexical_graph.retrieval.retrievers.traversal_based_base_retriever import (
     TraversalBasedBaseRetriever,
 )
+from graphrag_toolkit.lexical_graph.storage.vector import VectorIndex
 
 
 def _make(graph_store=None, vector_store=None, **kwargs):
@@ -62,21 +65,66 @@ def test_init_is_noop_skips_entity_context():
     r.entity_contexts.contexts.extend.assert_not_called()
 
 
-def test_get_start_node_ids_returns_ids_and_caches_embeddings():
+def test_get_start_node_ids_returns_ids_from_topic_index_top_k():
     vs = MagicMock()
     topic_index = MagicMock()
     vs.get_index.return_value = topic_index
-    n1 = MagicMock(metadata={'topic': {'topicId': 't1'}}, embedding=[0.1, 0.2])
-    n2 = MagicMock(metadata={'topic': {'topicId': 't2'}}, embedding=[0.3, 0.4])
-    topic_index.client.query.return_value = MagicMock(nodes=[n1, n2])
+    topic_index.top_k.return_value = [
+        {'score': 0.9, 'topic': {'topicId': 't1', 'value': 'a'}},
+        {'score': 0.8, 'topic': {'topicId': 't2', 'value': 'b'}},
+    ]
 
-    r = _make(vector_store=vs)
+    r = _make(vector_store=vs, processor_args=ProcessorArgs(topic_top_k=7))
     qb = QueryBundle(query_str='q')
     qb.embedding = [0.5, 0.6]  # pre-set so to_embedded_query is a no-op
 
     ids = r.get_start_node_ids(qb)
     assert ids == ['t1', 't2']
-    assert 't1' in r._topic_cache and 't2' in r._topic_cache  # stored seed embeddings cached
+    topic_index.top_k.assert_called_once_with(qb, top_k=7, filter_config=r.filter_config)
+
+
+class _TopicIndexWithoutClient(VectorIndex):
+    """Stands in for a non-OpenSearch topic index (Postgres, S3 Vectors, Neptune
+    Analytics): it implements the VectorIndex interface but has no `client.query`."""
+
+    embed_model: Any = None
+
+    def add_embeddings(self, nodes):
+        return nodes
+
+    def top_k(self, query_bundle, top_k=5, filter_config=None):
+        return [
+            {'score': 0.9, 'topic': {'topicId': 't1', 'value': 'a'}},
+            {'score': 0.1, 'topic': {'topicId': 't2', 'value': 'b'}},
+        ][:top_k]
+
+    def get_embeddings(self, ids=[]):
+        stored = {'t1': [1.0, 0.0], 't2': [0.0, 1.0]}
+        return [{'id': i, 'embedding': stored[i]} for i in ids if i in stored]
+
+    def update_versioning(self, versioning_timestamp, ids=[]):
+        return []
+
+    def enable_for_versioning(self, ids=[]):
+        return []
+
+    def delete_embeddings(self, ids=[]):
+        return []
+
+
+def test_seeds_and_beam_work_with_index_that_has_no_client():
+    topic_index = _TopicIndexWithoutClient(index_name='topic', embed_model=MagicMock())
+    vs = MagicMock()
+    vs.get_index.return_value = topic_index
+    r = _make(vector_store=vs)
+    r.get_neighbors_batch = lambda ids: {i: [] for i in ids}
+    qb = QueryBundle(query_str='q')
+    qb.embedding = [1.0, 0.0]
+
+    ids = r.get_start_node_ids(qb)
+    assert ids == ['t1', 't2']
+    # seed embeddings are fetched from the index by id
+    assert [tid for tid, _ in r.beam_search(r._query_embedding, ids)] == ['t1', 't2']
 
 
 def test_get_neighbors_batch_builds_map():
@@ -160,17 +208,15 @@ def test_get_start_node_ids_clears_cache_each_query():
     vs = MagicMock()
     topic_index = MagicMock()
     vs.get_index.return_value = topic_index
-    n1 = MagicMock(metadata={'topic': {'topicId': 't1'}}, embedding=[0.1, 0.2])
-    topic_index.client.query.return_value = MagicMock(nodes=[n1])
+    topic_index.top_k.return_value = [{'score': 0.9, 'topic': {'topicId': 't1'}}]
 
     r = _make(vector_store=vs)
     r._topic_cache['stale'] = 'leftover-from-previous-query'
     qb = QueryBundle(query_str='q')
     qb.embedding = [0.5, 0.6]
 
-    r.get_start_node_ids(qb)
+    assert r.get_start_node_ids(qb) == ['t1']
     assert 'stale' not in r._topic_cache       # previous-query entry evicted
-    assert 't1' in r._topic_cache              # fresh seed cached
 
 
 def test_neighbor_query_caps_chunk_and_adjacent_neighbours():
