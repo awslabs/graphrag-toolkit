@@ -23,18 +23,56 @@ reported the issue. Please try to include as much information as you can. Detail
 ## Contributing via Pull Requests
 Contributions via pull requests are much appreciated. Before sending us a pull request, please ensure that:
 
-1. You are working against the latest source on the *main* branch.
+1. You are working against the latest source on the *main* branch (or on a release branch, see [Release process](#release-process)).
 2. You check existing open, and recently merged, pull requests to make sure someone else hasn't addressed the problem already.
-3. You open an issue to discuss any significant work - we would hate for your time to be wasted.
+3. You have a GitHub issue for the change. Every pull request must link an issue, including small fixes. Open one first if none exists. For significant work, wait for a maintainer to reply before you start - we would hate for your time to be wasted.
 
 To send us a pull request, please:
 
 1. Fork the repository.
 2. Modify the source; please focus on the specific change you are contributing. If you also reformat all the code, it will be hard for us to focus on your change.
-3. Ensure local tests pass.
+3. Add or update tests, and ensure local tests pass (see [Running the tests](#running-the-tests)).
 4. Commit to your fork using clear commit messages.
 5. Send us a pull request, answering any default questions in the pull request interface.
 6. Pay attention to any automated CI failures reported in the pull request, and stay involved in the conversation.
+
+### Pull request guidelines
+
+* **Fill in the pull request template.** Describe the change as a short bullet list under *Changes*, and say why when you leave a checklist item unchecked.
+* **Link an issue.** Every pull request needs one. Aim to fix the whole issue and put `Fixes #123` in the description. Use `Partially fixes #123` only when one pull request cannot close the issue, for example when the issue is too big to fix in one change, and say which part is done and which part remains. We will ask you to add an issue to a pull request that has none.
+* **Title format.** Start the title with `[FIX]`, `[FEATURE]`, `[DOCS]` or `[CHORE]`, followed by a short description, for example `[FIX] Return Postgres embeddings as lists with pgvector 0.5`. Use `[DOCS]` for documentation-only changes.
+* **One purpose, one package.** Keep a pull request small and focused on one change, and keep it to one package (`lexical-graph` or `byokg-rag`). If a change is large, split it into separate pull requests that can each be reviewed on its own.
+* **Tests.** A bug fix needs a test that fails on `main` and passes with your change. A new feature needs tests for its main paths and its failure cases.
+* **Say what you tested.** Name the vector store and graph store you tried (for example Postgres, OpenSearch, S3 Vectors or Neptune), the Python version, the operating system, and the versions of the third-party packages involved. Behavior often differs between backends and package versions.
+* **Review.** A maintainer reviews every pull request. We may ask for changes, and we may push a small fix to your branch. Reply to review comments, and resolve a conversation only after you have addressed it.
+
+### Running the tests
+
+Unit tests run without AWS credentials or network access. Run them from the package folder before you open a pull request.
+
+For `lexical-graph`:
+
+```bash
+cd lexical-graph
+pip install -r src/graphrag_toolkit/lexical_graph/requirements.txt
+pip install -e '.[test]'
+PYTHONPATH=src pytest tests/unit
+```
+
+For `byokg-rag`:
+
+```bash
+cd byokg-rag
+pip install -r src/graphrag_toolkit/byokg_rag/requirements.txt
+pip install pytest pytest-cov pytest-mock hypothesis
+PYTHONPATH=src pytest tests/unit
+```
+
+CI runs the tests on Python 3.10, 3.11 and 3.12, and fails a package whose coverage is below 80%.
+
+#### Windows
+
+We do not yet fully support Windows. CI runs on Linux, and we do not test on Windows. We are open to Windows contributions, and all of them are welcome. If you send one, say which Windows and Python versions you used and how you tested it.
 
 ### Setting up pre-commit hooks
 
@@ -66,7 +104,7 @@ GitHub provides additional document on [forking a repository](https://help.githu
 
 
 ## Finding contributions to work on
-Looking at the existing issues is a great way to find something to contribute on. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.
+Looking at the existing issues is a great way to find something to contribute on. Issues labeled `good first issue` or `help wanted` are a good place to start. New issues get the `triage_needed` label until a maintainer has looked at them.
 
 
 ## Release process

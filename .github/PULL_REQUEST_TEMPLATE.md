@@ -1,7 +1,7 @@
 ## Description
 
 <!-- Brief description of what this PR does -->
-<!-- Title format: [FIX] / [FEATURE] / [CHORE] followed by description -->
+<!-- Title format: [FIX] / [FEATURE] / [DOCS] / [CHORE] followed by description -->
 
 ## Changes
 
