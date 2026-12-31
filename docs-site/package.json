@@ -21,6 +21,8 @@
   },
   "overrides": {
     "postcss": "^8.5.10",
-    "postcss-selector-parser": "^7.2.1"
+    "postcss-selector-parser": "^7.2.1",
+    "domutils": "^4.1.0",
+    "css-what": "^8.1.0"
   }
 }
