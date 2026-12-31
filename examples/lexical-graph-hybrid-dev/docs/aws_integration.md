@@ -145,6 +145,8 @@ config = StructuredDataReaderConfig(
 Use S3 for extracted document storage:
 
 ```python
+import os
+
 from graphrag_toolkit.lexical_graph.indexing.load import S3BasedDocs
 
 extracted_docs = S3BasedDocs(
@@ -180,6 +182,8 @@ graph_index.extract_and_build(docs, show_progress=True)
 For large-scale processing, enable Bedrock batch inference:
 
 ```python
+import os
+
 from graphrag_toolkit.lexical_graph.indexing.extract import BatchConfig
 from graphrag_toolkit.lexical_graph import IndexingConfig
 

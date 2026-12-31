@@ -523,7 +523,12 @@ class PGIndex(VectorIndex):
         else:
             metadata = json.loads(metadata_payload)
  
-        embedding = np.array(r[3], dtype=object).tolist()
+        raw_embedding = r[3]
+        # pgvector >= 0.5 returns a pgvector.Vector for the vector type; earlier
+        # versions returned a numpy array.
+        if hasattr(raw_embedding, 'to_list'):
+            raw_embedding = raw_embedding.to_list()
+        embedding = np.array(raw_embedding, dtype=object).tolist()
 
         result = {
             'id': id,

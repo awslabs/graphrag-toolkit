@@ -1,6 +1,7 @@
 #!/bin/bash
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
 get_toml_value() {
     # Takes three parameters:
     # - TOML file path ($1)
@@ -106,6 +107,23 @@ if [[ "$#" -gt 0 ]]; then
 fi
 
 source ./.env
+
+# These values are optional inputs from .env or CLI flags. Define them before
+# enabling nounset checks throughout the build and upload path.
+: "${STACK_PREFIX:=}" "${ENV_TYPE:=}" "${NEPTUNE_ENGINE_VERSION:=}"
+: "${OPENSEARCH_ENGINE:=}" "${DELETE_ON_PASS:=}" "${TEST_MODE:=}"
+: "${FAIL_FAST:=}" "${TEST_EXTRACTION_LLM:=}" "${TEST_RESPONSE_LLM:=}"
+: "${BENCHMARK_JUDGE_LLM:=}" "${NEPTUNE_INSTANCE_TYPE:=}"
+: "${NOTEBOOK_INSTANCE_TYPE:=}" "${TEST_FILE:=}" "${SSHCIDR:=}"
+: "${DB_PASSWORD:=}" "${TOPIC:=}" "${LEXICAL_GRAPH_WHEEL:=}"
+: "${LEXICAL_GRAPH_INSTALL_URI:=}" "${BYOKG_RAG_WHEEL:=}"
+: "${BYOKG_RAG_INSTALL_URI:=}" "${BENCHMARK_DATA_DIR:=}"
+: "${BENCHMARK_DATA_S3_URI:=}" "${BENCHMARK_IS_PROTOTYPE:=}"
+: "${BENCHMARK_QA_LIMIT:=}" "${BENCHMARK_DOC_STORE:=}"
+: "${BENCHMARK_S3_JSONL:=}" "${EMBEDDINGS_MODEL:=}"
+: "${EMBEDDINGS_DIMENSIONS:=}" "${DRY_RUN:=}"
+: "${EXISTING_VPC_ID:=}" "${EXISTING_SUBNET_IDS:=}"
+: "${ADDITIONAL_IAM_POLICY_ARN:=}" "${DELETE_STACK_ROLE:=}"
 
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 if [[ -z "$STACK_PREFIX" ]]; then

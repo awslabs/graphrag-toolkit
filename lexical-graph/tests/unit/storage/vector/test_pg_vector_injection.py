@@ -412,3 +412,42 @@ class TestEmptyIdList:
         with patch.object(pvi.PGIndex, '_get_connection', return_value=mock_conn):
             assert index.delete_embeddings(ids=[]) == []
         mock_cur.execute.assert_not_called()
+
+
+class _PgVectorVector:
+    """Stands in for pgvector.Vector, which pgvector >= 0.5 returns for the vector type
+    under psycopg2 (earlier versions returned a numpy array). Like the real class it has
+    to_list() but no __array__ or __iter__."""
+
+    def __init__(self, values):
+        self._values = list(values)
+
+    def to_list(self):
+        return list(self._values)
+
+
+class TestGetEmbeddingsResult:
+    """get_embeddings must return each embedding as a flat list of floats."""
+
+    def _row(self, embedding):
+        metadata = {'chunk': {'chunkId': 'c1'}, 'source': {'sourceId': 's1', 'versioning': {}}}
+        return ('c1', 'text', metadata, embedding, 1, 2)
+
+    @pytest.mark.parametrize('embedding', [
+        _PgVectorVector([0.1, 0.2, 0.3]),                    # pgvector >= 0.5
+        np.array([0.1, 0.2, 0.3], dtype=np.float32),         # pgvector < 0.5
+    ])
+    def test_embedding_is_a_list_of_floats(self, embedding):
+        index = _make_pg_index()
+        mock_conn, mock_cur = _mock_conn_cursor()
+        mock_cur.fetchall.return_value = [self._row(embedding)]
+
+        with patch.object(pvi.PGIndex, '_get_connection', return_value=mock_conn):
+            results = index.get_embeddings(ids=['c1'])
+
+        assert len(results) == 1
+        result = results[0]
+        assert isinstance(result['embedding'], list)
+        assert np.array(result['embedding'], dtype=float).shape == (3,)
+        np.testing.assert_allclose(np.array(result['embedding'], dtype=float), [0.1, 0.2, 0.3], rtol=1e-6)
+        assert result['source']['versioning'] == {'valid_from': 1, 'valid_to': 2}
