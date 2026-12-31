@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+import builtins
 import os
 import json
 import tempfile
@@ -10,6 +11,7 @@ from pathlib import Path
 from llama_index.core.schema import Document, TextNode
 from graphrag_toolkit.lexical_graph.indexing.extract.file_system_tap import FileSystemTap
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument
+from graphrag_toolkit.lexical_graph.utils.id_validation import id_to_local_filename
 
 
 class TestFileSystemTapInitialization:
@@ -353,6 +355,15 @@ def _files_under(root):
     return {p for p in Path(root).rglob('*') if p.is_file()}
 
 
+_real_open = open
+
+
+def _open_with_cp1252_default(file, mode='r', *args, **kwargs):
+    if 'b' not in mode:
+        kwargs.setdefault('encoding', 'cp1252')
+    return _real_open(file, mode, *args, **kwargs)
+
+
 def _doc(doc_id, text='Test document content'):
     return SourceDocument(refNode=Document(text=text, doc_id=doc_id))
 
@@ -456,5 +467,20 @@ class TestFileSystemTapIdValidation:
             doc_id = 'aws::1a2b3c4d:5e6f'
             tap.handle_input_docs([_doc(doc_id)])
 
-            assert os.path.exists(os.path.join(tap.raw_sources_dir, doc_id))
-            assert os.path.exists(os.path.join(tap.sources_dir, f'{doc_id}.json'))
+            filename = id_to_local_filename(doc_id, 'doc_id')
+            assert os.path.exists(os.path.join(tap.raw_sources_dir, filename))
+            assert os.path.exists(os.path.join(tap.sources_dir, f'{filename}.json'))
+
+    def test_raw_source_is_written_as_utf8(self, monkeypatch):
+        """The default encoding on Windows cannot write most non-Latin text."""
+        monkeypatch.setattr(builtins, 'open', _open_with_cp1252_default)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            tap = FileSystemTap(
+                subdirectory_name="test_run",
+                clean=True,
+                output_dir=temp_dir
+            )
+
+            tap.handle_input_docs([_doc('doc1', text='日本語 → ok')])
+
+            assert Path(tap.raw_sources_dir, 'doc1').read_bytes().decode('utf-8') == '日本語 → ok'

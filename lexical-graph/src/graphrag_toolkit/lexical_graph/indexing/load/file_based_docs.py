@@ -12,17 +12,12 @@ from typing import List, Any, Callable, Generator, Optional, Dict
 from graphrag_toolkit.lexical_graph.indexing import NodeHandler
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument, SourceType, source_documents_from_source_types
 from graphrag_toolkit.lexical_graph.indexing.constants import PROPOSITIONS_KEY, TOPICS_KEY, EXTRACTION_STATUS_KEY, EXTRACTION_ERROR_KEY
-from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
+from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment, windows_safe_filename
 from graphrag_toolkit.lexical_graph.storage.constants import INDEX_KEY 
 
 from llama_index.core.schema import TextNode, BaseNode
 
 logger = logging.getLogger(__name__)
-
-
-def windows_safe_filename(name: str) -> str:
-    """Sanitize a filename for Windows compatibility by replacing :: with __ and : with _."""
-    return name.replace('::', '__').replace(':', '_')
 
 
 class FileBasedDocs(NodeHandler):
@@ -167,7 +162,7 @@ class FileBasedDocs(NodeHandler):
             for filename in os.listdir(source_document_directory_path):
                 file_path = os.path.join(source_document_directory_path, filename)
                 if os.path.isfile(file_path):
-                    with open(file_path) as f:
+                    with open(file_path, encoding='utf-8') as f:
                         nodes.append(self._filter_metadata(TextNode.from_json(f.read())))
             yield SourceDocument(nodes=nodes)
 
@@ -266,6 +261,6 @@ class FileBasedDocs(NodeHandler):
                     file_name = safe_name(node.node_id, 'node_id')
                     chunk_output_path = join(directory_path, f'{file_name}.json')
                     logger.debug(f'Writing chunk to file: {chunk_output_path}')
-                    with open(chunk_output_path, 'w') as f:
+                    with open(chunk_output_path, 'w', encoding='utf-8') as f:
                         json.dump(node.to_dict(), f, indent=4)
             yield source_document

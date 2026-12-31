@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import os
 import re
 
 # An allowlist (vs blocking specific separators) closes URL-encoding, Unicode,
@@ -13,6 +14,8 @@ import re
 # directory. Reaching it needs a caller-supplied id (generated ids start 'aws'),
 # on Windows, with no filename_sanitizer - windows_safe_filename rewrites colons.
 _ID_SEGMENT_PATTERN = re.compile(r'[A-Za-z0-9:._-]+')
+
+_IS_WINDOWS = os.name == 'nt'
 
 
 def validate_id_segment(value:str, name:str) -> None:
@@ -35,3 +38,27 @@ def validate_id_segment(value:str, name:str) -> None:
             f'{name} contains invalid characters (allowed: alphanumeric, colon, '
             f'period, underscore, hyphen): {value!r}'
         )
+
+
+def windows_safe_filename(name: str) -> str:
+    """Sanitize a filename for Windows compatibility by replacing :: with __ and : with _."""
+    return name.replace('::', '__').replace(':', '_')
+
+
+def id_to_local_filename(value:str, name:str) -> str:
+    """
+    Validate an id and return the name of the local file that stands for it.
+
+    Generated ids contain colons, which Windows does not allow in file names, so
+    they are replaced there. Other platforms use the id as it is, which keeps
+    checkpoints written by earlier versions valid. Every reader and writer of such
+    a file has to get its name here. Do not use this for S3 keys, which have to be
+    the same on every platform.
+
+    The replacement does not round-trip. An underscore is allowed in an id, so on
+    Windows ``aws::a:b`` and ``aws__a_b`` both become ``aws__a_b`` and would share
+    one file. Generated ids are hex segments, so reaching this needs a
+    caller-supplied id.
+    """
+    validate_id_segment(value, name)
+    return windows_safe_filename(value) if _IS_WINDOWS else value

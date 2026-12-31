@@ -27,7 +27,7 @@ from graphrag_toolkit.lexical_graph.indexing.extract.run_manifest import (
 
 from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import get_file_size_mb, get_file_sizes_mb, split_nodes, create_and_run_batch_job, download_output_files, process_batch_output_sync, wait_for_job_completion
 from graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils import BEDROCK_MIN_BATCH_SIZE
-from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
+from graphrag_toolkit.lexical_graph.utils.id_validation import id_to_local_filename
 
 from llama_index.core.extractors.interface import BaseExtractor
 from llama_index.core.bridge.pydantic import Field
@@ -299,7 +299,7 @@ class BatchExtractorBase(BaseExtractor):
             inference_parameters = llm._get_all_kwargs() 
             record_count = 0
 
-            with open(input_filepath, 'w') as file:
+            with open(input_filepath, 'w', encoding='utf-8') as file:
 
                 for node in node_batch:
                     json_structure = self._get_json(node, llm, inference_parameters)
@@ -402,7 +402,7 @@ class BatchExtractorBase(BaseExtractor):
     def _get_nodes_from_temp_dir(self, node_file_paths:List[str]):
         
         for node_file_path in node_file_paths:
-            with open(node_file_path) as f:
+            with open(node_file_path, encoding='utf-8') as f:
                 node = TextNode.from_json(f.read())
                 yield node
     
@@ -426,9 +426,8 @@ class BatchExtractorBase(BaseExtractor):
         return node
     
     def _save_node_in_temp_dir(self, node:TextNode, temp_dir:str):
-        validate_id_segment(node.node_id, 'node_id')
-        node_output_path = join(temp_dir, f'{node.node_id}.json')
-        with open(node_output_path, 'w') as f:
+        node_output_path = join(temp_dir, f"{id_to_local_filename(node.node_id, 'node_id')}.json")
+        with open(node_output_path, 'w', encoding='utf-8') as f:
             json.dump(node.to_dict(), f, indent=4)
         return node_output_path
 
@@ -509,8 +508,7 @@ class BatchExtractorBase(BaseExtractor):
                 # The id comes back from the extraction results (the batch output's
                 # recordId on the batch path), so it is no more trusted than the one
                 # on the way in. A read, but still a read of whatever path it names.
-                validate_id_segment(node_id, 'node_id')
-                node_file_path = join(temp_dir, f'{node_id}.json')
+                node_file_path = join(temp_dir, f"{id_to_local_filename(node_id, 'node_id')}.json")
 
                 # A record that comes back twice is taken once. Without this, the second
                 # copy raises a KeyError at the del below, because the first one already

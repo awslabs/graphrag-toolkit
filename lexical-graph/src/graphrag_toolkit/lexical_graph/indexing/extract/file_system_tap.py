@@ -10,7 +10,7 @@ from os.path import join
 
 from graphrag_toolkit.lexical_graph.indexing.extract.pipeline_decorator import PipelineDecorator
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument
-from graphrag_toolkit.lexical_graph.utils.id_validation import validate_id_segment
+from graphrag_toolkit.lexical_graph.utils.id_validation import id_to_local_filename
 
 from llama_index.core.schema import Document, BaseNode
 
@@ -70,12 +70,12 @@ class FileSystemTap(PipelineDecorator):
         for doc in docs:
             if doc.refNode and isinstance(doc.refNode, Document):
                 ref_node = doc.refNode
-                validate_id_segment(ref_node.doc_id, 'doc_id')
-                raw_source_output_path = join(self.raw_sources_dir, ref_node.doc_id)
-                source_output_path = join(self.sources_dir, f'{ref_node.doc_id}.json')
-                with open(raw_source_output_path, 'w') as f:
+                filename = id_to_local_filename(ref_node.doc_id, 'doc_id')
+                raw_source_output_path = join(self.raw_sources_dir, filename)
+                source_output_path = join(self.sources_dir, f'{filename}.json')
+                with open(raw_source_output_path, 'w', encoding='utf-8') as f:
                     f.write(ref_node.text)
-                with open(source_output_path, 'w') as f:
+                with open(source_output_path, 'w', encoding='utf-8') as f:
                     f.write(ref_node.to_json())
         return docs
     
@@ -93,9 +93,8 @@ class FileSystemTap(PipelineDecorator):
                 unmodified.
         """
         for node in doc.nodes:
-            validate_id_segment(node.node_id, 'node_id')
-            chunk_output_path = join(self.chunks_dir, f'{node.node_id}.json')
-            with open(chunk_output_path, 'w') as f:
+            chunk_output_path = join(self.chunks_dir, f"{id_to_local_filename(node.node_id, 'node_id')}.json")
+            with open(chunk_output_path, 'w', encoding='utf-8') as f:
                 json.dump(node.to_dict(), f, indent=4)
         return doc    
         

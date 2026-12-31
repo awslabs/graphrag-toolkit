@@ -28,6 +28,7 @@ from graphrag_toolkit.lexical_graph.indexing.load.file_based_docs import (
 from graphrag_toolkit.lexical_graph.indexing.model import SourceDocument
 from graphrag_toolkit.lexical_graph.tenant_id import TenantId
 from graphrag_toolkit.lexical_graph.utils import LLMCache
+from graphrag_toolkit.lexical_graph.utils.id_validation import id_to_local_filename
 
 # The id from the report: IdRewriter passes it through because of the 'aws:' prefix.
 REPORTED_ID = 'aws:../../etc/x'
@@ -276,7 +277,7 @@ class TestCheckpointFilter:
         )
 
         assert checkpoint_filter.checkpoint_does_not_exist(BENIGN_NODE_ID) is True
-        (tmp_path / BENIGN_NODE_ID).touch()
+        (tmp_path / id_to_local_filename(BENIGN_NODE_ID, 'node_id')).touch()
         assert checkpoint_filter.checkpoint_does_not_exist(BENIGN_NODE_ID) is False
 
 
@@ -298,4 +299,4 @@ class TestRewrittenIdsStillWrite:
 
         list(writer.accept([TextNode(text='chunk', id_=BENIGN_NODE_ID)]))
 
-        assert (tmp_path / BENIGN_NODE_ID).exists()
+        assert (tmp_path / id_to_local_filename(BENIGN_NODE_ID, 'node_id')).exists()
