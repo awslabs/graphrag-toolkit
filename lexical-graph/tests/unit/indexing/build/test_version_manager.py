@@ -347,6 +347,45 @@ class TestAccept:
             'versionIndependentIdFields': 'url',
         }
 
+    def test_source_stays_open_in_the_graph_until_every_index_is_updated(self, version_manager):
+        """Verify a failed later index leaves the source open, so a re-run versions it again."""
+        chunk_index = vector_index('chunk')
+        topic_index = vector_index('topic')
+        topic_index.update_versioning.return_value = ['t1']  # fails on every attempt
+        version_manager.vector_store.all_indexes.return_value = [chunk_index, topic_index]
+        version_manager.graph_store.execute_query = Mock(side_effect=[
+            [{'result': {'source_id': 's-old', 'valid_from': 100, 'valid_to': TIMESTAMP_UPPER_BOUND}}],
+            [{'result': {'sourceId': 's-old', 'nodeIds': ['c1']}}],
+            [{'result': {'sourceId': 's-old', 'nodeIds': ['t1']}}],
+        ])
+
+        node = source_node(source_id='s-new', valid_from=200, id_fields=['url'])
+
+        with patch('graphrag_toolkit.lexical_graph.indexing.build.version_manager.time.sleep'):
+            with pytest.raises(GraphRAGIndexError):
+                list(version_manager.accept([node]))
+
+        assert chunk_index.update_versioning.call_args.args == (200, ['c1'])
+        version_manager.graph_store.execute_query_with_retry.assert_not_called()
+
+    def test_source_is_closed_once_after_all_indexes(self, version_manager):
+        """Verify the graph write follows the last index and happens once per source."""
+        chunk_index = vector_index('chunk')
+        topic_index = vector_index('topic')
+        version_manager.vector_store.all_indexes.return_value = [chunk_index, topic_index]
+        version_manager.graph_store.execute_query = Mock(side_effect=[
+            [{'result': {'source_id': 's-old', 'valid_from': 100, 'valid_to': TIMESTAMP_UPPER_BOUND}}],
+            [{'result': {'sourceId': 's-old', 'nodeIds': ['c1']}}],
+            [{'result': {'sourceId': 's-old', 'nodeIds': ['t1']}}],
+        ])
+
+        node = source_node(source_id='s-new', valid_from=200, id_fields=['url'])
+
+        list(version_manager.accept([node]))
+
+        assert topic_index.update_versioning.call_args.args == (200, ['t1'])
+        assert version_manager.graph_store.execute_query_with_retry.call_count == 1
+
     def test_non_source_node_inherits_its_sources_window(self, version_manager):
         """Verify a chunk is stamped with the window resolved for its source."""
         source = source_node(source_id='s1', valid_from=200)

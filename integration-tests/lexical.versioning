@@ -1,5 +1,6 @@
 versioning.CreateVersionedData
 versioning.QueryVersionedData
+versioning.CheckVersionedVectorData
 versioning.DeleteVersionedData
 versioning.AutoDeleteAllPrevVersionsData
 versioning.DoNotAutoDeleteProtectedPrevVersionsData

@@ -1149,14 +1149,6 @@ class OpenSearchIndex(VectorIndex):
         allow_refresh = True
         doc_id_map = self._get_existing_doc_ids_for_ids(ids)
 
-        doc_ids_to_update = {
-            doc_id         
-            for item in doc_id_map.values()
-            for doc_id in item
-        }
-
-        logger.debug(f'[{self.underlying_index_name()}] Updating metadata for embeddings [num_ids: {len(ids)}, num_docs_to_update: {len(doc_ids_to_update)}]')
-
         start = time.time()
 
         while self._insufficient_ids(doc_id_map, ids) and allow_refresh:
@@ -1168,6 +1160,16 @@ class OpenSearchIndex(VectorIndex):
 
         if self._insufficient_ids(doc_id_map, ids) :
             logger.warning(f'[{self.underlying_index_name()}] Unable to find documents for all ids in index after 70 seconds: [ids: {ids}, indexed_ids: {doc_id_map.keys()}]')
+
+        # Collect the docs to change only after the wait, so that docs that became
+        # searchable during it are changed too.
+        doc_ids_to_update = {
+            doc_id
+            for item in doc_id_map.values()
+            for doc_id in item
+        }
+
+        logger.debug(f'[{self.underlying_index_name()}] Updating metadata for embeddings [num_ids: {len(ids)}, num_docs_to_update: {len(doc_ids_to_update)}]')
 
         
         update_request = '{ "doc": {"metadata" : {"source" : {"versioning": {"valid_to": ' + str(versioning_timestamp) + '}}}}}'
@@ -1226,14 +1228,6 @@ class OpenSearchIndex(VectorIndex):
         allow_refresh = True
         doc_id_map = self._get_existing_doc_ids_for_ids(ids)
 
-        doc_ids_to_update = {
-            doc_id         
-            for item in doc_id_map.values()
-            for doc_id in item
-        }
-
-        logger.debug(f'[{self.underlying_index_name()}] Updating metadata for embeddings [num_ids: {len(ids)}, num_docs_to_update: {len(doc_ids_to_update)}]')
-
         start = time.time()
 
         while self._insufficient_ids(doc_id_map, ids) and allow_refresh:
@@ -1245,6 +1239,16 @@ class OpenSearchIndex(VectorIndex):
 
         if self._insufficient_ids(doc_id_map, ids) :
             logger.warning(f'[{self.underlying_index_name()}] Unable to find documents for all ids in index after 70 seconds: [ids: {ids}, indexed_ids: {doc_id_map.keys()}]')
+
+        # Collect the docs to change only after the wait, so that docs that became
+        # searchable during it are changed too.
+        doc_ids_to_update = {
+            doc_id
+            for item in doc_id_map.values()
+            for doc_id in item
+        }
+
+        logger.debug(f'[{self.underlying_index_name()}] Updating metadata for embeddings [num_ids: {len(ids)}, num_docs_to_update: {len(doc_ids_to_update)}]')
 
         update_request = '{ "doc": {"metadata" : {"source" : {"versioning": {"valid_from": ' + str(TIMESTAMP_LOWER_BOUND) + ', "valid_to": ' + str(TIMESTAMP_UPPER_BOUND) + '}}}}}'
      
@@ -1282,7 +1286,11 @@ class OpenSearchIndex(VectorIndex):
                 logger.warning(f"[{self.underlying_index_name()}] Ignoring delete for doc {item[operation]['_id']} because doc not found")
                 return False
             else:
-                return item.get('error', None) is not None
+                return item_error(item) is not None
+
+        def item_error(item:Dict):
+            # A bulk response item carries its error under the operation, e.g. item['update']['error']
+            return item.get(operation, {}).get('error', item.get('error', None))
 
         retriable_requests = requests.copy()
         num_attempts = 0
@@ -1310,7 +1318,13 @@ class OpenSearchIndex(VectorIndex):
                     elif is_non_ignoreable_error(item):
                         if doc_id not in failed_docs:
                             failed_docs[doc_id] = []
-                        failed_docs[doc_id].append(item.get('error', None))
+                        failed_docs[doc_id].append(item_error(item))
+
+            if retriable_requests and num_attempts >= 6:
+                # Still throttled after the last attempt: report these docs as failed
+                for doc_id in retriable_requests:
+                    failed_docs.setdefault(doc_id, []).append('transient error after last attempt')
+                retriable_requests = {}
 
             if retriable_requests:
                 logger.warning(f'[{self.underlying_index_name()}] Transient error during bulk {operation}, retrying {len(retriable_requests.keys())} docs after {6 - num_attempts} seconds')
@@ -1328,14 +1342,6 @@ class OpenSearchIndex(VectorIndex):
         allow_refresh = True
         doc_id_map = self._get_existing_doc_ids_for_ids(ids)
 
-        doc_ids_to_delete = {
-            doc_id         
-            for item in doc_id_map.values()
-            for doc_id in item
-        }
-
-        logger.debug(f'[{self.underlying_index_name()}] Deleting embeddings [num_ids: {len(ids)}, num_docs_to_delete: {len(doc_ids_to_delete)}]')
-
         start = time.time()
 
         while self._insufficient_ids(doc_id_map, ids) and allow_refresh:
@@ -1347,6 +1353,16 @@ class OpenSearchIndex(VectorIndex):
 
         if self._insufficient_ids(doc_id_map, ids):
             logger.warning(f'[{self.underlying_index_name()}] Unable to find documents for all ids in index after 70 seconds: [ids: {ids}, indexed_ids: {doc_id_map.keys()}]')
+
+        # Collect the docs to change only after the wait, so that docs that became
+        # searchable during it are changed too.
+        doc_ids_to_delete = {
+            doc_id
+            for item in doc_id_map.values()
+            for doc_id in item
+        }
+
+        logger.debug(f'[{self.underlying_index_name()}] Deleting embeddings [num_ids: {len(ids)}, num_docs_to_delete: {len(doc_ids_to_delete)}]')
 
         requests = {}
 
