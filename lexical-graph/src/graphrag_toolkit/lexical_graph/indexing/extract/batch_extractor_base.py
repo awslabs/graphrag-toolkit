@@ -3,6 +3,7 @@
 
 import logging
 import os
+import posixpath
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import uuid
@@ -40,6 +41,19 @@ logger = logging.getLogger(__name__)
 # than resubmitting: the first job bills to the end either way. A job that is
 # Stopping can only end Stopped, so it is not among them.
 LIVE_JOB_STATES = ('Submitted', 'Validating', 'Scheduled', 'InProgress')
+
+
+def _s3_batch_paths(key_prefix:Optional[str], description:str, timestamp:str,
+                    batch_suffix:str, input_filename:str) -> tuple[str, str]:
+    parts = [f'batch-{description.lower()}s', timestamp, batch_suffix]
+    if key_prefix:
+        parts.insert(0, key_prefix)
+
+    root = posixpath.join(*parts)
+    return (
+        posixpath.join(root, 'inputs', input_filename),
+        posixpath.join(root, 'outputs', ''),
+    )
 
 
 class BatchExtractorBase(BaseExtractor):
@@ -311,12 +325,13 @@ class BatchExtractorBase(BaseExtractor):
             logger.debug(f'[{self.description} batch inputs] Batch input file ready [num_records: {record_count}, file: {input_filepath} ({get_file_size_mb(input_filepath)} MB)]')
 
             # 2 - Upload records to s3
-            if self.batch_config.key_prefix:
-                s3_input_key = os.path.join(self.batch_config.key_prefix, f'batch-{self.description.lower()}s', timestamp, batch_suffix, 'inputs', os.path.basename(input_filename))
-                s3_output_path = os.path.join(self.batch_config.key_prefix, f'batch-{self.description.lower()}s', timestamp, batch_suffix, 'outputs/')
-            else:
-                s3_input_key = os.path.join(f'batch-{self.description.lower()}s', timestamp, batch_suffix, 'inputs', os.path.basename(input_filename))
-                s3_output_path = os.path.join(f'batch-{self.description.lower()}s', timestamp, batch_suffix, 'outputs/')
+            s3_input_key, s3_output_path = _s3_batch_paths(
+                self.batch_config.key_prefix,
+                self.description,
+                timestamp,
+                batch_suffix,
+                input_filename,
+            )
 
             upload_start = time.time()
             logger.debug(f'[{self.description} batch inputs] Started uploading {input_filename} to S3 [bucket: {self.batch_config.bucket_name}, key: {s3_input_key}]')

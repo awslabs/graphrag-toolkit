@@ -3,10 +3,10 @@
 
 import json
 import logging
+import posixpath
 
 from collections import Counter
 from dataclasses import MISSING, dataclass, field, asdict, fields
-from os.path import join
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from botocore.exceptions import ClientError
@@ -105,7 +105,7 @@ class RunPlanStore(RunArtifactStore):
     """
 
     def key(self, run_id:str) -> str:
-        return join(self.run_path(run_id), PLAN_NAME)
+        return posixpath.join(self.run_path(run_id), PLAN_NAME)
 
     def manifest_store(self, run_id:str):
         """

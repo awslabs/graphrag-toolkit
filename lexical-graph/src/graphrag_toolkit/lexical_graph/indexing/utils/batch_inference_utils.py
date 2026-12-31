@@ -4,10 +4,13 @@
 import logging
 import random
 import time
+import ntpath
 import os
+import posixpath
 import json
 import re
 import threading
+import unicodedata
 from typing import Any, Callable, List, Dict, Optional, Tuple
 from dataclasses import dataclass
 from os import stat, listdir
@@ -521,6 +524,83 @@ def wait_for_job_completion(bedrock_client: Any, job_arn: str, input_file:str) -
     
     
 
+_MAX_PORTABLE_FILENAME_BYTES = 255
+_WINDOWS_INVALID_FILENAME_CHARS = frozenset('<>:"|?*')
+_WINDOWS_RESERVED_BASENAMES = frozenset(
+    {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'}
+    | {f'COM{i}' for i in range(1, 10)}
+    | {f'LPT{i}' for i in range(1, 10)}
+    | {
+        f'{prefix}{digit}'
+        for prefix in ('COM', 'LPT')
+        for digit in ('\u00b9', '\u00b2', '\u00b3')
+    }
+)
+
+
+def _looks_like_windows_short_name(component: str) -> bool:
+    """Return whether a component can address a generated DOS 8.3 alias."""
+    stem, separator, extension = component.partition('.')
+    prefix, tilde, suffix = stem.rpartition('~')
+    return bool(
+        tilde
+        and prefix
+        and suffix.isascii()
+        and suffix.isdigit()
+        and len(stem) <= 8
+        and (not separator or ('.' not in extension and len(extension) <= 3))
+    )
+
+
+def _validated_s3_suffix_components(key: str, suffix: str) -> List[str]:
+    """Split an S3 suffix whose components map one-to-one to native paths."""
+    components = suffix.split('/')
+    for component in components:
+        if component in ('', '.', '..'):
+            raise BatchJobError(
+                f'Refusing to download S3 key {key!r}: invalid relative path '
+                f'component {component!r}.'
+            )
+        try:
+            component_size = len(component.encode('utf-8'))
+        except UnicodeEncodeError:
+            component_size = None
+        if (
+            '\x00' in component
+            or component_size is None
+            or component_size > _MAX_PORTABLE_FILENAME_BYTES
+        ):
+            raise BatchJobError(
+                f'Refusing to download S3 key {key!r}: component {component!r} '
+                'cannot be represented as a portable filename.'
+            )
+        if os.sep != '/' and (
+            '\\' in component
+            or bool(ntpath.splitdrive(component)[0])
+            or _looks_like_windows_short_name(component)
+            or any(
+                char in _WINDOWS_INVALID_FILENAME_CHARS
+                or unicodedata.category(char) == 'Cc'
+                for char in component
+            )
+            or component.endswith(('.', ' '))
+            or component.split('.', 1)[0].rstrip(' ').upper() in _WINDOWS_RESERVED_BASENAMES
+        ):
+            raise BatchJobError(
+                f'Refusing to download S3 key {key!r}: component {component!r} '
+                'cannot be represented injectively on Windows.'
+            )
+    return components
+
+
+def _portable_destination_identity(components: List[str]) -> Tuple[str, ...]:
+    """Return a conservative identity for paths on case-insensitive filesystems."""
+    return tuple(
+        unicodedata.normalize('NFC', component).casefold()
+        for component in components
+    )
+
+
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=4, max=10))
 def download_output_files(s3_client: Any, bucket_name:str, output_path:str, input_filename:str, local_directory:str) -> None:
     """Download output files from S3 by searching for a folder containing a file matching the input filename."""
@@ -531,8 +611,8 @@ def download_output_files(s3_client: Any, bucket_name:str, output_path:str, inpu
     for page in pages:
         for obj in page.get('Contents', []):
             key = obj['Key']
-            if os.path.basename(key).startswith(input_filename):
-                output_folder = os.path.dirname(key)
+            if posixpath.basename(key).startswith(input_filename):
+                output_folder = posixpath.dirname(key)
                 break
         if output_folder:
             break
@@ -540,17 +620,47 @@ def download_output_files(s3_client: Any, bucket_name:str, output_path:str, inpu
     if not output_folder:
         raise BatchJobError(f"No folder containing a file matching '{input_filename}' was found in bucket {bucket_name}.")
 
-    output_files = s3_client.list_objects_v2(Bucket=bucket_name, Prefix=output_folder)
+    boundary_prefix = output_folder.rstrip('/') + '/'
+    output_files = s3_client.list_objects_v2(
+        Bucket=bucket_name,
+        Prefix=boundary_prefix,
+    )
+
     local_root = os.path.realpath(local_directory)
+    destinations = {}
+    downloads = []
     for obj in output_files.get('Contents', []):
         key = obj['Key']
         if key.endswith('/'):
             continue
+        if not key.startswith(boundary_prefix):
+            continue
 
-        local_file_path = os.path.realpath(os.path.join(local_directory, os.path.relpath(key, output_folder)))
-        if not local_file_path.startswith(local_root + os.sep):
-            raise BatchJobError(f'Refusing to download {key} to {local_file_path}, which is outside {local_root}.')
+        suffix = key[len(boundary_prefix):]
+        components = _validated_s3_suffix_components(key, suffix)
+        local_file_path = os.path.realpath(os.path.join(local_root, *components))
+        try:
+            common_root = os.path.commonpath((local_root, local_file_path))
+        except ValueError:
+            common_root = None
+        if common_root is None or os.path.normcase(common_root) != os.path.normcase(local_root):
+            raise BatchJobError(
+                f'Refusing to download {key} to {local_file_path}, which is outside {local_root}.'
+            )
 
+        destination = _portable_destination_identity(components)
+        for existing_destination, (existing_key, existing_path) in destinations.items():
+            shared_length = min(len(destination), len(existing_destination))
+            if destination[:shared_length] == existing_destination[:shared_length]:
+                raise BatchJobError(
+                    f'Refusing to download S3 keys {existing_key!r} and {key!r}: '
+                    f'their local destinations {existing_path!r} and {local_file_path!r} '
+                    'collide or have a file/directory conflict.'
+                )
+        destinations[destination] = (key, local_file_path)
+        downloads.append((key, local_file_path))
+
+    for key, local_file_path in downloads:
         os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
         
         logger.debug(f'Started downloading {key} to {local_file_path}')

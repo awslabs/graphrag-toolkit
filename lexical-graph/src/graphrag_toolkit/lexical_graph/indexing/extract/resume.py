@@ -3,10 +3,10 @@
 
 import concurrent.futures
 import logging
+import posixpath
 
 from collections import deque
 from dataclasses import dataclass, field
-from os.path import join
 from typing import Dict, List, Optional, Set
 
 from graphrag_toolkit.lexical_graph.config import GraphRAGConfig
@@ -56,12 +56,12 @@ def staged_source_ids(bucket_name:str, key_prefix:str, collection_id:str, s3_cli
     if num_threads is None:
         num_threads = GraphRAGConfig.extraction_num_threads_per_worker
 
-    collection_path = join(key_prefix, collection_id, '')
+    collection_path = posixpath.join(key_prefix, collection_id, '')
     staged = set()
     comparisons = deque()
 
     def compare(source_id, chunk_keys, marker_keys):
-        source_doc_prefix = join(collection_path, source_id, '')
+        source_doc_prefix = posixpath.join(collection_path, source_id, '')
         chunk_ids = [chunk_id_from_key(key, source_doc_prefix) for key in chunk_keys]
         try:
             return source_id, is_complete(chunk_ids, marker_keys, bucket_name, s3_client)

@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import logging
+import posixpath
 import time
 import queue
 import threading
@@ -12,7 +13,6 @@ import uuid
 import concurrent.futures
 
 from collections import deque
-from os.path import basename, dirname, join
 from datetime import datetime
 from itertools import chain, repeat, islice
 from threading import Semaphore
@@ -71,7 +71,7 @@ def completion_marker_name(node_ids) -> str:
 
 def completion_marker_key(root_path:str, node_ids) -> str:
     """Where the marker covering exactly these chunk ids is stored."""
-    return join(root_path, COMPLETION_MARKER_DIR, completion_marker_name(node_ids))
+    return posixpath.join(root_path, COMPLETION_MARKER_DIR, completion_marker_name(node_ids))
 
 
 def is_completion_marker(key:str) -> bool:
@@ -83,7 +83,7 @@ def is_completion_marker(key:str) -> bool:
     rejecting it, so a listing that keeps one gains a phantom chunk - and a
     chunk whose node id opens with the marker prefix would be dropped.
     """
-    return basename(dirname(key)) == COMPLETION_MARKER_DIR
+    return posixpath.basename(posixpath.dirname(key)) == COMPLETION_MARKER_DIR
 
 
 def source_document_prefix(collection_prefix:str, doc:SourceDocument, nodes) -> str:
@@ -99,7 +99,7 @@ def source_document_prefix(collection_prefix:str, doc:SourceDocument, nodes) -> 
     for n in nodes:
         validate_id_segment(n.node_id, 'node_id')
 
-    return join(collection_prefix, source_id)
+    return posixpath.join(collection_prefix, source_id)
 
 
 def written_nodes(doc:SourceDocument) -> List[TextNode]:
@@ -121,11 +121,11 @@ RUN_ARTIFACT_DIR = '_runs'
 
 
 def collection_record_key(key_prefix:str, collection_id:str) -> str:
-    return join(key_prefix, collection_id, COLLECTION_RECORD_NAME)
+    return posixpath.join(key_prefix, collection_id, COLLECTION_RECORD_NAME)
 
 
 def is_run_artifact_prefix(prefix:str) -> bool:
-    return basename(prefix.rstrip('/')) == RUN_ARTIFACT_DIR
+    return posixpath.basename(prefix.rstrip('/')) == RUN_ARTIFACT_DIR
 
 
 def list_collection(bucket_name:str, key_prefix:str, collection_id:str, paginator) -> Tuple[List[str], bool]:
@@ -139,7 +139,7 @@ def list_collection(bucket_name:str, key_prefix:str, collection_id:str, paginato
     presence decides this, so deleting it turns the check off for the whole
     collection.
     """
-    collection_path = join(key_prefix, collection_id, '')
+    collection_path = posixpath.join(key_prefix, collection_id, '')
     record_key = collection_record_key(key_prefix, collection_id)
 
     source_doc_prefixes = []
@@ -208,7 +208,7 @@ def _parse_marker(marker_key:str, body:bytes) -> Dict:
     if not marker['chunk_ids']:
         raise CompletionMarkerError(f'A completion marker declares no chunk ids [key: {marker_key}]')
 
-    if basename(marker_key) not in _names_for(marker['chunk_ids']):
+    if posixpath.basename(marker_key) not in _names_for(marker['chunk_ids']):
         raise CompletionMarkerError(f'A completion marker is not named for its chunk_ids [key: {marker_key}]')
 
     final = marker.get('final', True)
@@ -431,7 +431,7 @@ class CompletionMarkers:
         without the record every later read of this collection trusts what it
         finds.
         """
-        collection_path = join(key_prefix, collection_id, '')
+        collection_path = posixpath.join(key_prefix, collection_id, '')
 
         # A run writes its plan under the run directory before staging starts,
         # so that directory does not count. It is one entry of a delimited
@@ -607,7 +607,7 @@ class S3DocDownloader(ConfiguredThreadCount, BaseComponent):
 
         s3_client = GraphRAGConfig.s3
 
-        collection_path = join(self.key_prefix,  self.collection_id, '')
+        collection_path = posixpath.join(self.key_prefix,  self.collection_id, '')
 
         paginator = s3_client.get_paginator('list_objects_v2')
 
@@ -681,7 +681,7 @@ class S3DocUploader(ConfiguredThreadCount, EncryptedPut, CompletionMarkers, Base
         if not nodes:
             return doc
 
-        doc_output_path = join(root_path, f'{doc.source_id()}-{self._doc_suffix(nodes)}.jsonl')
+        doc_output_path = posixpath.join(root_path, f'{doc.source_id()}-{self._doc_suffix(nodes)}.jsonl')
 
         logger.debug(f'Writing source document as JSONL to S3: [bucket: {self.bucket_name}, key: {doc_output_path}]')
 
@@ -902,7 +902,7 @@ class S3ChunkDownloader(ConfiguredThreadCount, BaseComponent):
         """
         s3_client = GraphRAGConfig.s3
 
-        collection_path = join(self.key_prefix,  self.collection_id, '')
+        collection_path = posixpath.join(self.key_prefix,  self.collection_id, '')
 
         paginator = s3_client.get_paginator('list_objects_v2')
 
@@ -994,7 +994,7 @@ class S3ChunkUploader(ConfiguredThreadCount, EncryptedPut, CompletionMarkers, Ba
     s3_encryption_key_id:Optional[str]=None
 
     def _upload_chunk(self, root_path:str, n:TextNode, s3_client):
-        chunk_output_path = join(root_path, f'{n.node_id}{_CHUNK_SUFFIX}')
+        chunk_output_path = posixpath.join(root_path, f'{n.node_id}{_CHUNK_SUFFIX}')
                     
         logger.debug(f'Writing chunk to S3: [bucket: {self.bucket_name}, key: {chunk_output_path}]')
 
@@ -1210,7 +1210,7 @@ class S3BasedDocs(NodeHandler):
                     num_threads=self.num_threads
                 )
 
-        path = join(self.key_prefix,  self.collection_id, '')
+        path = posixpath.join(self.key_prefix,  self.collection_id, '')
 
         logger.debug(f"Started getting source documents from S3 [bucket: {self.bucket_name}, prefix: {path}]")
 
@@ -1236,7 +1236,7 @@ class S3BasedDocs(NodeHandler):
     
     def accept(self, source_documents: List[SourceDocument], **kwargs: Any) -> Generator[SourceDocument, None, None]:
         
-        collection_prefix = join(self.key_prefix, self.collection_id)
+        collection_prefix = posixpath.join(self.key_prefix, self.collection_id)
 
         start = time.time()
         logger.debug(f'Started writing source documents to S3 [bucket: {self.bucket_name}, prefix: {collection_prefix}]')
