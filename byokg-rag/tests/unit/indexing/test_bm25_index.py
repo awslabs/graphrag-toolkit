@@ -31,6 +31,39 @@ class TestTokenize:
         assert tokenize('people.person.place_of_birth') == ['people', 'person', 'place', 'of', 'birth']
         assert tokenize('Jaromír JÁGR') == ['jaromír', 'jágr']
 
+    def test_a_combining_mark_stays_inside_its_word(self):
+        """NFC composes a Latin accent but not a Devanagari vowel sign, which is a code
+        point of its own, so a mark is not a word break"""
+        assert tokenize('का दाम') == ['का', 'दाम']
+        assert tokenize('कि दाम') == ['कि', 'दाम']
+        assert tokenize('हिन्दी') == ['हिन्दी']
+        # a mark with no composed form belongs to its letter too
+        assert tokenize('q\u0323') == ['q\u0323']
+
+    def test_a_zero_width_joiner_stays_inside_its_word(self):
+        assert tokenize('क्\u200dष') == ['क्\u200dष']
+
+    def test_zero_width_non_joiner_preserves_partial_and_spaced_recall(self):
+        index = BM25Index([tokenize('کتاب\u200cها')])
+        assert tokenize('کتاب\u200cها') == ['کتاب', 'ها']
+        assert index.top(tokenize('کتاب'), 1) == [0]
+        assert index.top(tokenize('کتاب ها'), 1) == [0]
+
+    def test_marks_and_joiners_cannot_start_a_token(self):
+        assert tokenize('👩\u200d👩\u200d👧') == []
+        assert tokenize('\u0323') == []
+        assert tokenize('\u200dq') == ['q']
+
+    def test_underscore_splits_non_ascii_words(self):
+        assert tokenize('café_noir') == ['café', 'noir']
+        assert tokenize('का_दाम') == ['का', 'दाम']
+
+    def test_words_that_differ_only_by_a_mark_are_different_terms(self):
+        """Read as a word break, both of these are the single term 'क'"""
+        index = BM25Index([tokenize('का दाम'), tokenize('कि दाम')])
+        assert index.top(tokenize('का'), 2) == [0]
+        assert index.top(tokenize('कि'), 2) == [1]
+
     def test_composed_and_decomposed_accents_match(self):
         composed, decomposed = 'Caf\u00e9 J\u00c1GR', 'Cafe\u0301 JA\u0301GR'
         assert composed != decomposed

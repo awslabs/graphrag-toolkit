@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import re
+import sys
 import unicodedata
 from array import array
+from functools import lru_cache
 from typing import Iterable, List, Sequence
 
 import numpy as np
@@ -21,10 +23,36 @@ QUERY_STOPWORDS = frozenset(
     'on or that the their this to was were what when where which who whom whose why with'.split())
 
 
+@lru_cache(maxsize=1)
+def _unicode_word_pattern() -> re.Pattern:
+    """Build a token pattern using this Python's Unicode mark ranges."""
+    ranges = ['\u200d']
+    start = end = -1
+    for codepoint in range(128, sys.maxunicode + 1):
+        if unicodedata.category(chr(codepoint))[0] != 'M':
+            continue
+        if codepoint != end + 1:
+            if start >= 0:
+                ranges.append(chr(start) if start == end else f'{chr(start)}-{chr(end)}')
+            start = codepoint
+        end = codepoint
+    if start >= 0:
+        ranges.append(chr(start) if start == end else f'{chr(start)}-{chr(end)}')
+    # Start with alphanumerics; marks and ZWJ can only extend an existing token.
+    marks_or_zwj = ''.join(ranges)
+    return re.compile(rf'[^\W_]+(?:[{marks_or_zwj}]+[^\W_]*)*')
+
+
 def tokenize(text: str) -> List[str]:
-    """Lowercased runs of letters or digits: 'award received (1990)' -> ['award', 'received', '1990'].
-    NFC after casefolding, so a decomposed 'é' (e + combining accent) matches a composed one."""
-    return _TOKEN.findall(unicodedata.normalize('NFC', text.casefold()))
+    """Case-folded words retaining combining marks and zero-width joiners.
+
+    NFC makes canonically equivalent spellings match. A mark or zero-width joiner
+    can continue a word, but a zero-width non-joiner splits it so a query can still
+    match its parts. This does not perform dictionary-based word segmentation."""
+    folded = unicodedata.normalize('NFC', text.casefold())
+    if folded.isascii():
+        return _TOKEN.findall(folded)
+    return _unicode_word_pattern().findall(folded)
 
 
 class BM25Index:
