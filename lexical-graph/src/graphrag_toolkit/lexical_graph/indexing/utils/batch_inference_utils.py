@@ -527,9 +527,14 @@ def wait_for_job_completion(bedrock_client: Any, job_arn: str, input_file:str) -
 _MAX_PORTABLE_FILENAME_BYTES = 255
 _WINDOWS_INVALID_FILENAME_CHARS = frozenset('<>:"|?*')
 _WINDOWS_RESERVED_BASENAMES = frozenset(
-    {'CON', 'PRN', 'AUX', 'NUL'}
+    {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'}
     | {f'COM{i}' for i in range(1, 10)}
     | {f'LPT{i}' for i in range(1, 10)}
+    | {
+        f'{prefix}{digit}'
+        for prefix in ('COM', 'LPT')
+        for digit in ('\u00b9', '\u00b2', '\u00b3')
+    }
 )
 
 

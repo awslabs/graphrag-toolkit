@@ -862,6 +862,14 @@ class TestDownloadingAnOutputStaysUnderTheLocalDirectory:
             pytest.param('CON', id='reserved-con'),
             pytest.param('nul.txt', id='reserved-nul-with-extension'),
             pytest.param('COM1.log', id='reserved-com1-with-extension'),
+            pytest.param('COM\u00b9.txt', id='reserved-com-superscript-one'),
+            pytest.param('COM\u00b2', id='reserved-com-superscript-two'),
+            pytest.param('COM\u00b3.log', id='reserved-com-superscript-three'),
+            pytest.param('LPT\u00b9', id='reserved-lpt-superscript-one'),
+            pytest.param('LPT\u00b2.txt', id='reserved-lpt-superscript-two'),
+            pytest.param('LPT\u00b3', id='reserved-lpt-superscript-three'),
+            pytest.param('CONIN$', id='reserved-console-input'),
+            pytest.param('CONOUT$', id='reserved-console-output'),
             pytest.param('bad?.json', id='invalid-character'),
             pytest.param('report.json:metadata', id='ads-colon'),
             pytest.param('report.', id='trailing-dot'),
@@ -1040,8 +1048,16 @@ class TestDownloadingAnOutputStaysUnderTheLocalDirectory:
             nested_key: r'C:\safe\outputs\nested\manifest.json.out',
         }
 
-    def test_all_keys_are_validated_before_the_first_download(self):
-        keys = [self.input_key, f'{self.output_folder}/NUL']
+    @pytest.mark.parametrize(
+        'invalid_key',
+        [
+            pytest.param('NUL', id='classic-device-name'),
+            pytest.param('COM\u00b9.txt', id='superscript-device-name'),
+            pytest.param('CONIN$', id='console-device-name'),
+        ],
+    )
+    def test_all_keys_are_validated_before_the_first_download(self, invalid_key):
+        keys = [self.input_key, f'{self.output_folder}/{invalid_key}']
         s3_client = self._s3_holding(keys)
 
         with pytest.raises(BatchJobError):
@@ -1060,6 +1076,9 @@ class TestDownloadingAnOutputStaysUnderTheLocalDirectory:
             'CON',
             'NUL.txt',
             'COM1',
+            'COM\u00b9.txt',
+            'CONIN$',
+            'CONOUT$',
             'LONGFI~1.JSO',
             'trailing.',
             'trailing ',
