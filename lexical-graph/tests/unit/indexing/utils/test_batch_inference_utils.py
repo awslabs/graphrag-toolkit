@@ -4,6 +4,7 @@
 import pytest
 import os
 import ntpath
+import posixpath
 import json
 import tempfile
 from types import SimpleNamespace
@@ -744,131 +745,351 @@ class TestParseRealBedrockBatchOutput:
 
 
 class TestDownloadingAnOutputStaysUnderTheLocalDirectory:
-    """
-    The local path of an output file is built from its S3 key, and anyone who
-    can put an object under the batch output prefix chooses that key. A key
-    holding '..' names a local file outside the directory the caller prepared.
-    """
+    """S3 keys must map injectively into the selected local output folder."""
 
-    # The retry wrapper repeats the call and reports its own error; the
-    # containment check belongs to the function under it.
+    # The retry wrapper repeats the call and reports its own error; these tests
+    # exercise the validation performed by the wrapped function.
     download = staticmethod(download_output_files.__wrapped__)
+    input_filename = 'in.jsonl'
+    output_folder = 'out/job'
+    input_key = f'{output_folder}/{input_filename}.out'
 
-    @staticmethod
-    def _s3_holding(keys):
-        contents = {'Contents': [{'Key': key} for key in keys]}
+    @classmethod
+    def _s3_holding(cls, output_keys, discovery_keys=None):
+        listed = {'Contents': [{'Key': key} for key in output_keys]}
+        discovered = {
+            'Contents': [
+                {'Key': key}
+                for key in (discovery_keys if discovery_keys is not None else [cls.input_key])
+            ]
+        }
         s3_client = Mock()
-        s3_client.get_paginator.return_value = Mock(paginate=lambda Bucket, Prefix: [contents])
-        s3_client.list_objects_v2.return_value = contents
+        s3_client.get_paginator.return_value = Mock(
+            paginate=lambda Bucket, Prefix: [discovered]
+        )
+        s3_client.list_objects_v2.return_value = listed
         return s3_client
 
     @staticmethod
-    def _os_with_path_functions(**functions):
-        path = SimpleNamespace(**vars(os.path))
-        for name, implementation in functions.items():
-            setattr(path, name, implementation)
+    def _simulated_os(path_module, separator):
+        path = SimpleNamespace(**vars(path_module))
+        path.realpath = path_module.normpath
         patched_os = SimpleNamespace(**vars(os))
         patched_os.path = path
+        patched_os.sep = separator
+        patched_os.makedirs = Mock()
         return patched_os
 
-    def test_windows_parsing_does_not_let_a_backslash_neighbor_hijack_discovery(self, tmp_path):
-        local = tmp_path / 'outputs'
-        local.mkdir()
-        valid_key = 'out/job/in.jsonl.out'
-        s3_client = self._s3_holding([valid_key])
+    @classmethod
+    def _windows_os(cls):
+        return cls._simulated_os(ntpath, '\\')
+
+    @classmethod
+    def _posix_os(cls):
+        return cls._simulated_os(posixpath, '/')
+
+    def _download_with_os(
+        self,
+        s3_client,
+        patched_os,
+        *,
+        output_path='out/',
+        local_directory='/safe/outputs',
+    ):
+        with patch(
+            'graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils.os',
+            patched_os,
+        ):
+            self.download(
+                s3_client,
+                'bucket',
+                output_path,
+                self.input_filename,
+                local_directory,
+            )
+
+    @pytest.mark.parametrize(
+        'relative_key',
+        [
+            pytest.param('nested//manifest.json.out', id='interior-empty-component'),
+            pytest.param('nested/./manifest.json.out', id='raw-dot-component'),
+            pytest.param('nested/../manifest.json.out', id='raw-dot-dot-component'),
+        ],
+    )
+    def test_raw_relative_components_that_alias_are_rejected(self, relative_key):
+        s3_client = self._s3_holding([f'{self.output_folder}/{relative_key}'])
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(s3_client, self._posix_os())
+
+        s3_client.download_file.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'component',
+        [
+            pytest.param('a' * 256, id='ascii-overlong'),
+            pytest.param('\u00e9' * 128, id='utf8-bytes-overlong'),
+            pytest.param('nul\x00byte', id='nul-byte'),
+        ],
+    )
+    def test_unrepresentable_components_are_rejected_before_download(self, component):
+        keys = [self.input_key, f'{self.output_folder}/{component}']
+        s3_client = self._s3_holding(keys)
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(s3_client, self._posix_os())
+
+        s3_client.download_file.assert_not_called()
+
+    def test_portable_component_length_boundary_is_allowed(self):
+        component = 'a' * 255
+        key = f'{self.output_folder}/{component}'
+        s3_client = self._s3_holding([key])
+
+        self._download_with_os(s3_client, self._posix_os())
+
+        assert s3_client.download_file.call_args.kwargs['Key'] == key
+
+    @pytest.mark.parametrize(
+        'relative_key',
+        [
+            pytest.param('C:/absolute.json', id='drive-absolute'),
+            pytest.param('C:relative.json', id='drive-relative'),
+            pytest.param(r'\rooted.json', id='rooted'),
+            pytest.param(r'\\server\share\result.json', id='unc'),
+            pytest.param(r'\\?\C:\result.json', id='device-path'),
+            pytest.param('\\', id='isolated-backslash'),
+            pytest.param('CON', id='reserved-con'),
+            pytest.param('nul.txt', id='reserved-nul-with-extension'),
+            pytest.param('COM1.log', id='reserved-com1-with-extension'),
+            pytest.param('bad?.json', id='invalid-character'),
+            pytest.param('report.json:metadata', id='ads-colon'),
+            pytest.param('report.', id='trailing-dot'),
+            pytest.param('report ', id='trailing-space'),
+        ],
+    )
+    def test_windows_rejects_non_injective_relative_paths(self, relative_key):
+        s3_client = self._s3_holding([f'{self.output_folder}/{relative_key}'])
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(
+                s3_client,
+                self._windows_os(),
+                local_directory=r'C:\safe\outputs',
+            )
+
+        s3_client.download_file.assert_not_called()
+
+    def test_windows_rejects_case_only_destination_collisions(self):
+        keys = [
+            f'{self.output_folder}/Report.json',
+            f'{self.output_folder}/report.json',
+        ]
+        s3_client = self._s3_holding(keys)
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(
+                s3_client,
+                self._windows_os(),
+                local_directory=r'C:\safe\outputs',
+            )
+
+        s3_client.download_file.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'relative_keys',
+        [
+            pytest.param(
+                ['longfilename.json', 'LONGFI~1.JSO'],
+                id='long-name-before-short-alias',
+            ),
+            pytest.param(
+                ['LONGFI~1.JSO', 'longfilename.json'],
+                id='short-alias-before-long-name',
+            ),
+        ],
+    )
+    def test_windows_rejects_potential_short_name_aliases(self, relative_keys):
+        keys = [f'{self.output_folder}/{key}' for key in relative_keys]
+        s3_client = self._s3_holding(keys)
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(
+                s3_client,
+                self._windows_os(),
+                local_directory=r'C:\safe\outputs',
+            )
+
+        s3_client.download_file.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'relative_keys',
+        [
+            pytest.param(
+                ['artifact', 'artifact/result.json'],
+                id='file-before-descendant',
+            ),
+            pytest.param(
+                ['artifact/result.json', 'artifact'],
+                id='descendant-before-file',
+            ),
+        ],
+    )
+    def test_file_directory_conflicts_are_rejected_before_download(self, relative_keys):
+        keys = [f'{self.output_folder}/{key}' for key in relative_keys]
+        s3_client = self._s3_holding(keys)
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(s3_client, self._posix_os())
+
+        s3_client.download_file.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'relative_keys',
+        [
+            pytest.param(
+                ['Report.json', 'report.json'],
+                id='case-fold-equivalent',
+            ),
+            pytest.param(
+                ['caf\u00e9.json', 'cafe\u0301.json'],
+                id='unicode-normalization-equivalent',
+            ),
+        ],
+    )
+    def test_portable_destination_aliases_are_rejected(self, relative_keys):
+        keys = [f'{self.output_folder}/{key}' for key in relative_keys]
+        s3_client = self._s3_holding(keys)
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(s3_client, self._posix_os())
+
+        s3_client.download_file.assert_not_called()
+
+    def test_windows_discovery_ignores_a_backslash_neighbor(self):
         valid_page_reached = Mock()
 
         def pages():
-            yield {'Contents': [{'Key': 'out/job\\in.jsonl.out'}]}
+            yield {'Contents': [{'Key': r'out/job\in.jsonl.out'}]}
             valid_page_reached()
-            yield {'Contents': [{'Key': valid_key}]}
+            yield {'Contents': [{'Key': self.input_key}]}
 
+        s3_client = self._s3_holding([self.input_key])
         s3_client.get_paginator.return_value.paginate = Mock(return_value=pages())
-        legacy_os = self._os_with_path_functions(
-            basename=ntpath.basename,
-            dirname=ntpath.dirname,
+
+        self._download_with_os(
+            s3_client,
+            self._windows_os(),
+            local_directory=r'C:\safe\outputs',
         )
 
-        with patch(
-            'graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils.os',
-            legacy_os,
-        ):
-            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
-
         valid_page_reached.assert_called_once_with()
-        assert s3_client.list_objects_v2.call_args.kwargs['Prefix'].rstrip('/') == 'out/job'
-        assert [call.kwargs['Key'] for call in s3_client.download_file.call_args_list] == [valid_key]
+        assert s3_client.list_objects_v2.call_args.kwargs['Prefix'] == 'out/job/'
+        assert [
+            call.kwargs['Key'] for call in s3_client.download_file.call_args_list
+        ] == [self.input_key]
 
-    def test_windows_relpath_still_creates_nested_local_components(self, tmp_path):
+    def test_an_exact_prefix_sibling_is_not_entered_or_allowed_to_abort_downloads(self):
+        own_keys = [
+            self.input_key,
+            f'{self.output_folder}/nested/manifest.json.out',
+        ]
+        sibling_key = 'out/job-backup/manifest.json.out'
+        s3_client = self._s3_holding(own_keys)
+
+        def list_objects_v2(*, Bucket, Prefix):
+            if Prefix == f'{self.output_folder.rstrip("/")}/':
+                return {'Contents': [{'Key': key} for key in own_keys]}
+            return {'Contents': [{'Key': key} for key in [*own_keys, sibling_key]]}
+
+        s3_client.list_objects_v2.side_effect = list_objects_v2
+
+        self._download_with_os(s3_client, self._posix_os())
+
+        assert s3_client.list_objects_v2.call_args.kwargs['Prefix'] == 'out/job/'
+        assert [
+            call.kwargs['Key'] for call in s3_client.download_file.call_args_list
+        ] == own_keys
+
+    def test_markers_are_skipped_before_only_relative_suffixes_are_validated(self):
+        output_folder = 'out/C:nonlocal//job.'
+        input_key = f'{output_folder}/{self.input_filename}.out'
+        nested_key = f'{output_folder}/nested/manifest.json.out'
+        keys = [
+            f'{output_folder}/',
+            f'{output_folder}/bad?/',
+            input_key,
+            nested_key,
+        ]
+        s3_client = self._s3_holding(keys, discovery_keys=[input_key])
+
+        self._download_with_os(
+            s3_client,
+            self._windows_os(),
+            local_directory=r'C:\safe\outputs',
+        )
+
+        assert s3_client.list_objects_v2.call_args.kwargs['Prefix'] == (
+            f'{output_folder.rstrip("/")}/'
+        )
+        assert {
+            call.kwargs['Key']: call.kwargs['Filename']
+            for call in s3_client.download_file.call_args_list
+        } == {
+            input_key: r'C:\safe\outputs\in.jsonl.out',
+            nested_key: r'C:\safe\outputs\nested\manifest.json.out',
+        }
+
+    def test_all_keys_are_validated_before_the_first_download(self):
+        keys = [self.input_key, f'{self.output_folder}/NUL']
+        s3_client = self._s3_holding(keys)
+
+        with pytest.raises(BatchJobError):
+            self._download_with_os(
+                s3_client,
+                self._windows_os(),
+                local_directory=r'C:\safe\outputs',
+            )
+
+        s3_client.download_file.assert_not_called()
+
+    def test_posix_preserves_names_that_only_windows_reinterprets(self):
+        relative_keys = [
+            r'artifacts\metrics.json',
+            'report:daily.json',
+            'CON',
+            'NUL.txt',
+            'COM1',
+            'LONGFI~1.JSO',
+            'trailing.',
+            'trailing ',
+        ]
+        keys = [f'{self.output_folder}/{key}' for key in relative_keys]
+        s3_client = self._s3_holding(keys)
+
+        self._download_with_os(s3_client, self._posix_os())
+
+        assert {
+            call.kwargs['Key']: call.kwargs['Filename']
+            for call in s3_client.download_file.call_args_list
+        } == {
+            f'{self.output_folder}/{key}': f'/safe/outputs/{key}'
+            for key in relative_keys
+        }
+
+    def test_a_normal_nested_output_keeps_its_structure(self, tmp_path):
         local = tmp_path / 'outputs'
         local.mkdir()
-        nested_key = 'out/job/nested/result.jsonl'
-        s3_client = self._s3_holding(['out/job/in.jsonl.out', nested_key])
-        legacy_os = self._os_with_path_functions(relpath=ntpath.relpath)
+        nested_key = f'{self.output_folder}/nested/manifest.json.out'
+        s3_client = self._s3_holding([self.input_key, nested_key])
 
-        with patch(
-            'graphrag_toolkit.lexical_graph.indexing.utils.batch_inference_utils.os',
-            legacy_os,
-        ):
-            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
+        self.download(s3_client, 'bucket', 'out/', self.input_filename, str(local))
 
         downloaded = {
             call.kwargs['Key']: call.kwargs['Filename']
             for call in s3_client.download_file.call_args_list
         }
-        assert downloaded[nested_key] == str(local / 'nested' / 'result.jsonl')
-        if os.name != 'nt':
-            assert downloaded[nested_key] != str(local / 'nested\\result.jsonl')
-
-    def test_a_literal_backslash_is_rejected_on_windows_and_preserved_on_posix(self, tmp_path):
-        local = tmp_path / 'outputs'
-        local.mkdir()
-        literal_key = 'out/job/artifacts\\metrics.json'
-        s3_client = self._s3_holding([literal_key, 'out/job/in.jsonl.out'])
-
-        if os.name == 'nt':
-            with pytest.raises(BatchJobError):
-                self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
-            s3_client.download_file.assert_not_called()
-        else:
-            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
-            downloaded = {
-                call.kwargs['Key']: call.kwargs['Filename']
-                for call in s3_client.download_file.call_args_list
-            }
-            assert downloaded[literal_key] == str(local / 'artifacts\\metrics.json')
-
-    def test_a_key_naming_a_file_outside_the_directory_is_refused(self, tmp_path):
-        local = tmp_path / 'outputs'
-        local.mkdir()
-        s3_client = self._s3_holding(['out/in.jsonl.out', 'out/../../escaped.jsonl.out'])
-
-        with pytest.raises(BatchJobError, match='outside'):
-            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
-
-        downloaded = [call.kwargs['Filename'] for call in s3_client.download_file.call_args_list]
-        assert all(name.startswith(str(local) + os.sep) for name in downloaded)
-        assert not (tmp_path / 'escaped.jsonl.out').exists()
-
-    def test_the_refused_key_is_not_written_anywhere(self, tmp_path):
-        local = tmp_path / 'outputs'
-        local.mkdir()
-        s3_client = self._s3_holding(['out/../../escaped.json', 'out/in.jsonl.out'])
-
-        with pytest.raises(BatchJobError, match='outside'):
-            self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
-
-        s3_client.download_file.assert_not_called()
-
-    def test_a_key_in_a_folder_of_its_own_is_still_downloaded(self, tmp_path):
-        local = tmp_path / 'outputs'
-        local.mkdir()
-        s3_client = self._s3_holding(['out/job-1/in.jsonl.out', 'out/job-1/manifest.json'])
-
-        self.download(s3_client, 'b', 'out/', 'in.jsonl', str(local))
-
-        downloaded = sorted(call.kwargs['Filename'] for call in s3_client.download_file.call_args_list)
-        assert downloaded == [str(local / 'in.jsonl.out'), str(local / 'manifest.json')]
+        assert downloaded[nested_key] == str(local / 'nested' / 'manifest.json.out')
 
 
 class TestRecordsTheBatchJobReportsAsErrors:
