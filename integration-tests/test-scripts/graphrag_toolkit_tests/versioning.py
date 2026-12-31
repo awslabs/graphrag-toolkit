@@ -271,8 +271,81 @@ class QueryVersionedData(IntegrationTestBase):
                             
         handler.run_assertions(VersioningAssertions)
         
+from graphrag_toolkit.lexical_graph.metadata import FilterConfig
 from graphrag_toolkit.lexical_graph.versioning import VersioningConfig, VersioningMode
-        
+
+VECTOR_VERSION_WINDOWS = {
+    'current': (VersioningConfig(versioning_mode=VersioningMode.CURRENT), 'v4'),
+    'at_v1': (VersioningConfig(at_timestamp=1761899971500), 'v1'),
+    'at_v2': (VersioningConfig(at_timestamp=1761899972500), 'v2'),
+    'at_v3': (VersioningConfig(at_timestamp=1761899973500), 'v3')
+}
+
+class CheckVersionedVectorData(IntegrationTestBase):
+    """
+    Checks the version windows in the vector store itself, one index at a time.
+
+    CreateVersionedData builds the four versions back to back, so a version is superseded while its
+    embeddings may not be searchable yet. An embedding missed at that point keeps an open valid_to,
+    and is then returned alongside the version that replaced it (#806).
+    """
+
+    @property
+    def description(self):
+        return 'Each vector index returns only the embeddings of the version valid at a point in time'
+
+    def _run_test(self, handler:IntegrationTestHandler, params:Dict[str, Any]):
+
+        def find_versions(index, versioning_config):
+            results = index.top_k(
+                QueryBundle(query_str='What colour are boggles?'),
+                top_k=100,
+                filter_config=versioning_config.apply(FilterConfig())
+            )
+            return sorted({result['source']['metadata']['version'] for result in results})
+
+        def find_all_versions(vector_store):
+            return {
+                index.index_name: {
+                    name: find_versions(index, versioning_config)
+                    for name, (versioning_config, _) in VECTOR_VERSION_WINDOWS.items()
+                }
+                for index in vector_store.all_indexes()
+            }
+
+        expected = {name: [version] for name, (_, version) in VECTOR_VERSION_WINDOWS.items()}
+
+        with VectorStoreFactory.for_vector_store(os.environ['VECTOR_STORE']) as vector_store:
+
+            multi_tenant_vector_store = MultiTenantVectorStore.wrap(vector_store, tenant_id=to_tenant_id(VERSIONING_TENANT_ID))
+
+            # The last writes can take a minute to become searchable. An embedding that was
+            # missed when its version was superseded stays wrong however long we wait.
+            for _ in range(0, 12):
+                actual = find_all_versions(multi_tenant_vector_store)
+                if all(versions == expected for versions in actual.values()):
+                    break
+                time.sleep(10)
+
+        handler.add_output('vector_versions', actual)
+
+        class VersionedVectorDataAssertions(unittest.TestCase):
+
+            @classmethod
+            def setUpClass(cls):
+                cls._expected = expected
+                cls._actual = actual
+
+            def test_indexes_checked(self):
+                """At least one vector index was checked"""
+                self.assertGreater(len(self._actual), 0)
+
+            def test_version_windows(self):
+                """Each index returns one version, the valid one, at each point in time"""
+                self.assertEqual({index_name: self._expected for index_name in self._actual}, self._actual)
+
+        handler.run_assertions(VersionedVectorDataAssertions)
+
 class DeleteVersionedData(IntegrationTestBase):
     
     @property
