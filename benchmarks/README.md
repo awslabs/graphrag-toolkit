@@ -480,6 +480,8 @@ generate_comparison_report('pga', '/path/to/benchmark-results')
 
 Reports are written to `benchmark-results/<dataset>/comparison_report.json`.
 
+**Old and new `agentic` scores are not comparable.** The agentic retriever used to answer from a new search for the original question and left out what its follow-up queries found. It now answers from the results of every iteration. Run it again before comparing it with other retrievers or with earlier results.
+
 ### Prototype Runs (Quick Validation)
 
 Use prototype mode to validate the pipeline with a small subset of data (2 documents, limited QA pairs):

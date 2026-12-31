@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from llama_index.core.prompts import PromptTemplate
-from llama_index.core.schema import QueryBundle
+from llama_index.core.schema import NodeWithScore, QueryBundle
 
 from graphrag_toolkit.lexical_graph import GraphRAGConfig
 from graphrag_toolkit.lexical_graph.lexical_graph_query_engine import LexicalGraphQueryEngine
@@ -156,6 +156,8 @@ class AgenticRetriever:
         # Collect context from initial retrieval
         context_text = self._extract_context(results)
         all_contexts.append(context_text)
+        all_results = list(results)
+        entity_contexts = list(self._query_engine._get_entity_contexts(results))
 
         # Iterative loop: analyze and issue follow-ups
         while iteration_count < self.max_iterations:
@@ -185,9 +187,13 @@ class AgenticRetriever:
                 follow_up_context = self._extract_context(follow_up_results)
                 if follow_up_context.strip():
                     all_contexts.append(follow_up_context)
+                self._add_new_results(all_results, follow_up_results)
+                for entity_context in self._query_engine._get_entity_contexts(follow_up_results):
+                    if entity_context not in entity_contexts:
+                        entity_contexts.append(entity_context)
 
-        # Generate final response using the query engine with all accumulated context
-        final_response = self._generate_final_response(question, all_contexts)
+        # Generate the final response from the results of every iteration
+        final_response = self._generate_final_response(question, all_results, entity_contexts)
 
         return AgenticQueryResult(
             response=final_response,
@@ -298,12 +304,29 @@ class AgenticRetriever:
             logger.warning("Failed to parse agentic analysis response, stopping iteration")
             return []
 
-    def _generate_final_response(self, question: str, all_contexts: List[str]) -> str:
-        """
-        Generate the final response using the query engine.
+    @staticmethod
+    def _add_new_results(collected: List[NodeWithScore], results: List[NodeWithScore]) -> None:
+        """Append the results whose text is not collected yet: follow-up queries often find the same ones."""
+        seen = {result.text for result in collected}
+        for result in results:
+            if result.text not in seen:
+                seen.add(result.text)
+                collected.append(result)
 
-        Uses the full query engine (which includes response generation) to produce
-        the final answer based on the original question.
+    def _generate_final_response(
+        self, question: str, results: List[NodeWithScore], entity_contexts: List[str]
+    ) -> str:
         """
-        response = self._query_engine.query(question)
-        return response.response or ''
+        Answer the original question from the results of all iterations.
+
+        ``entity_contexts`` are those of every search: the engine reads them from the first
+        result only, which knows the ones of its own search.
+
+        Formats the results and prompts the LLM the way the query engine does for its own
+        results. Calling its query() instead would retrieve for the original question again
+        and leave out what the follow-up queries found.
+        """
+        engine = self._query_engine
+        # Private methods, used on purpose: the prompt has to be the engine's own. The tests fail if one is renamed.
+        context = engine._format_context(results, engine.context_format)
+        return engine._generate_response(QueryBundle(question), context, entity_contexts) or ''
