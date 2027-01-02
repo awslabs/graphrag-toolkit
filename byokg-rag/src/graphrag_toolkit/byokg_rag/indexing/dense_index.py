@@ -62,6 +62,12 @@ class LocalFaissDenseIndex(DenseIndex):
         # mapping from doc_id to index in doc_store
         self.id2idx = {}
 
+    def _normalize(self, embs):
+        """For cosine, scale embeddings to unit length so the inner product FAISS computes is the cosine."""
+        if self.distance_type == "cosine":
+            faiss.normalize_L2(embs)
+        return embs
+
     def query(self, input, topk=1, id_selector=None):
         """
         match a query to items in the index and return the topk results
@@ -73,6 +79,7 @@ class LocalFaissDenseIndex(DenseIndex):
         """
 
         query_emb = np.array(self.embedding.embed(input), dtype=np.float32).reshape(1, -1)
+        query_emb = self._normalize(query_emb)
 
         if id_selector is None:
             D, I = self.faiss_index.search(query_emb, topk)
@@ -100,6 +107,7 @@ class LocalFaissDenseIndex(DenseIndex):
             raise NotImplementedError(f"id_selector not implemented for {self.__class__.__name__}")
 
         query_emb = np.array(self.embedding.batch_embed(inputs), dtype=np.float32).reshape(len(inputs), -1)
+        query_emb = self._normalize(query_emb)
 
         D, I = self.faiss_index.search(query_emb, topk)
 
@@ -139,11 +147,11 @@ class LocalFaissDenseIndex(DenseIndex):
             None
         """
         if isinstance(embeddings, np.ndarray):
-            doc_embs = embeddings.astype(np.float32)
+            doc_embs = embeddings.astype(np.float32, order="C")
         else:
             doc_embs = np.array(self.embedding.batch_embed(documents), dtype=np.float32)
         self.doc_store.extend(documents)
         self.doc_ids.extend(ids)
         for _id in ids:
             self.id2idx[_id] = len(self.id2idx)
-        self.faiss_index.add(doc_embs)
+        self.faiss_index.add(self._normalize(doc_embs))

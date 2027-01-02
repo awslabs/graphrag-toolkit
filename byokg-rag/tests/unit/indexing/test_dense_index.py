@@ -241,6 +241,23 @@ class TestDenseIndexQuerySimilarity:
         
         assert len(result['hits']) == 3
     
+    def test_dense_index_cosine_ignores_vector_length(self):
+        """Verify cosine distance ranks by direction, not by vector length."""
+        mock_embedding = Mock()
+        index = LocalFaissDenseIndex(
+            embedding=mock_embedding,
+            distance_type="cosine",
+            embedding_dim=2
+        )
+        index.add(['same direction', 'longer'], embeddings=np.array([[1.0, 0.0], [3.0, 3.0]]))
+        mock_embedding.embed.return_value = [2.0, 0.0]
+        mock_embedding.batch_embed.return_value = [[2.0, 0.0]]
+
+        for result in (index.query('query', topk=2), index.match(['query'], topk=2)):
+            assert [hit['document'] for hit in result['hits']] == ['same direction', 'longer']
+            scores = [hit['match_score'] for hit in result['hits']]
+            np.testing.assert_allclose(scores, [1.0, np.sqrt(0.5)], rtol=1e-6)
+
     def test_dense_index_query_with_id_selector(self):
         """Verify id_selector filters results to specific IDs."""
         mock_embedding = Mock()
